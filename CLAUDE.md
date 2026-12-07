@@ -55,10 +55,30 @@ editor or a script from *writing* CRLF into a file. So on Windows:
 
 This repo is worked on from the Mac, the Windows PC and several parallel sessions. Before
 editing anything, run `git fetch` and `git status -sb`; if it says `behind`, pull or rebase
-first. **Never run `ccdeploy.js` from a checkout that's behind `origin/master`:** it rsyncs
+first. **Never run `ccdeploy.js` from a checkout that's behind `origin/main`:** it rsyncs
 the local files, so a stale checkout puts old code on production. That happened on
 2026-10-08: a Mac checkout 7 commits behind deployed over newer work from the PC, and it was
 only caught because the push afterwards was rejected.
+
+## Production
+
+Production is the same Ubuntu VPS as the other WTS apps: pm2 process `ticketcheckin`, path
+`/opt/tickets`, deployed with `node ~/.claude/scripts/ccdeploy.js tickets`. (A memory file
+once claimed it was a separate Windows/RDP machine; that was wrong. Check `pm2 list` on the
+box rather than trusting a note.)
+
+Production has drifted ahead of git before, from hand edits on the server. Before changing
+server-side code that may have been edited live, diff the server's copy against git; if it
+has content you don't recognise, apply your change on top of the live file and commit the
+result, rather than overwriting it.
+
+- `/api/auth/setup-admin` creates the single admin account and is only safe because one
+  already exists in production. On a fresh deploy, claim it right after first boot.
+- `pass-assets.pass/pass.json` is the real Wallet pass template; there is no root `pass.json`.
+- A dashboard screenshot at a wide preview viewport can look broken (card pinned to a
+  corner). That's a preview-tool artifact; check element bounds before chasing a CSS bug.
+
+Past audits and incidents are in `CHANGELOG.md`.
 
 ## Running the server
 
