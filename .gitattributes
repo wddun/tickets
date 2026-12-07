@@ -1,3 +1,6 @@
 # Every file in this repo is LF, on every machine (see CLAUDE.md "Line endings").
 # Overrides core.autocrlf, so a Windows checkout can never write CRLF back.
 * text=auto eol=lf
+# Windows batch files need CRLF to run reliably.
+*.bat text eol=crlf
+*.cmd text eol=crlf
