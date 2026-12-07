@@ -18,3 +18,5 @@ screenshot.png
 pass-cache/
 .DS_Store
 public/.DS_Store
+.claude/settings.local.json
+xcuserdata/
