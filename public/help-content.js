@@ -914,4 +914,35 @@ window.HELP_CONTENT = {
             `Only shows when the server has the <code>PHONE_*</code> settings; otherwise this section says the phone system is not set up.`,
         ],
     },
+    'groups.overview': {
+        title: 'Event groups',
+        summary: 'A set of free events people sign up for once. Each person gets one group pass, a QR code that works at every event in the group and never changes.',
+        details: [
+            `Each event in a group is still a normal event with its own guest list, capacity, check-in list, reminders and settings. A group member simply holds a ticket in each one, issued for them automatically.`,
+            `Signing up through the group's link, or being added on the People tab, gives the person a ticket to every upcoming event in the group (where there's room) and emails them their pass. Events added to the group later can give everyone a ticket too.`,
+            `The pass (Apple Wallet, the pass page and My Tickets) always shows the next event the person hasn't been checked into yet, and moves on by itself once they're scanned in or the event ends.`,
+            `Only free events can be in a group. An event in a group can't be given a price until it is removed from the group.`,
+            `If an event is full when someone joins, they don't get a ticket for it, but their pass still lets them in at the door if a seat has freed up by then.`,
+            `Removing a person cancels their unused tickets for upcoming events and stops their pass. Deleting the group keeps every event and ticket; only the group and its passes go.`,
+        ],
+    },
+    'groups.scanning': {
+        title: 'Scanning group passes',
+        summary: 'Set the scanner to the event you are checking people into, then scan anyone\'s group pass. The scanner uses the person\'s ticket for that event.',
+        details: [
+            `The group scanner link opens the web scanner showing only this group's events, so door staff pick which one they're on first. In the iOS app, events in a group are listed under the group's name.`,
+            `Any scanner set to an event in the group accepts group passes, not just the group scanner link. A pass from another group, or scanned with no event chosen, is refused.`,
+            `A member with no ticket for the event (they joined after it was full, for example) is given one at the door if there's room, and refused if the event is full.`,
+            `Offline backup works for group passes too: the offline copy recognises each member's pass for the event it was downloaded for.`,
+        ],
+    },
+    'groups.leaderboard': {
+        title: 'Attendance',
+        summary: 'Everyone in the group, ranked by how many of the group\'s events they have been checked into.',
+        details: [
+            `"Events so far" counts the group's events that have started. The rate is attended divided by that number.`,
+            `People who attended the same number of events share a rank.`,
+            `Export CSV adds one column per event, marked Yes for each one the person attended. Print gives a clean copy of the ranked list.`,
+        ],
+    },
 };

@@ -162,6 +162,11 @@
                     <button type="button" class="small-btn" id="signOutBtn">Sign out</button>
                 </div>
             </div>
+            <div id="groupWrap" style="display:none;">
+                <div class="section-label">Group passes</div>
+                <div class="section-hint">One code for every event in the group. It always shows your next event.</div>
+                <div id="groupList"></div>
+            </div>
             <div id="activeWrap" style="display:none;">
                 <div class="section-label">Active tickets</div>
                 <div id="activeList"></div>
@@ -282,6 +287,29 @@
             </div>`;
         }
 
+        function groupPassHtml(g) {
+            const c = g.current;
+            const meta = c ? [esc(c.name), fmtWhen(c.time) ? esc(fmtWhen(c.time)) : '', c.location ? esc(c.location) : ''].filter(Boolean).join('<br>') : 'No events yet.';
+            const label = g.finished ? 'Last event' : 'Next event';
+            return `<div class="reg">
+                <div class="reg-stripe" style="background:${esc((c && c.color) || g.group.color || '#6366f1')};"></div>
+                <div class="reg-body">
+                    <div class="reg-name">${esc(g.group.name)}</div>
+                    <div class="reg-meta"><strong>${label}:</strong><br>${meta}</div>
+                    <div class="tickets"><div class="ticket">
+                        <div class="ticket-label">Group pass</div>
+                        <div class="ticket-name">${esc(g.name)}</div>
+                        <img class="ticket-qr" src="/qr/${encodeURIComponent(g.token)}" alt="Group pass QR code for ${esc(g.name)}" width="160" height="160">
+                        <div class="ticket-tag">Attended ${g.attendedCount} of ${g.events.length} event${g.events.length === 1 ? '' : 's'}</div>
+                    </div></div>
+                    <div class="reg-actions">
+                        ${g.walletAvailable ? `<a class="wallet-link" href="/api/pass/${encodeURIComponent(g.token)}.pkpass"><img src="/apple-wallet-badge.png" alt="Add to Apple Wallet"></a>` : ''}
+                        <a class="small-btn" href="/g/${encodeURIComponent(g.token)}">Open pass and schedule</a>
+                    </div>
+                </div>
+            </div>`;
+        }
+
         async function loadList() {
             let res;
             try { res = await fetch('/api/my-tickets', { credentials: 'same-origin' }); }
@@ -307,7 +335,10 @@
             document.getElementById('inactiveList').innerHTML = inactive.map(regHtml).join('');
             document.getElementById('activeWrap').style.display = data.registrations.length ? 'block' : 'none';
             document.getElementById('inactiveWrap').style.display = inactive.length ? 'block' : 'none';
-            document.getElementById('emptyState').style.display = data.registrations.length ? 'none' : 'block';
+            const groupPasses = data.groupPasses || [];
+            document.getElementById('groupList').innerHTML = groupPasses.map(groupPassHtml).join('');
+            document.getElementById('groupWrap').style.display = groupPasses.length ? 'block' : 'none';
+            document.getElementById('emptyState').style.display = (data.registrations.length || groupPasses.length) ? 'none' : 'block';
             document.getElementById('printAllBtn').style.display =
                 data.registrations.some(r => r.tickets.some(t => t.token)) ? '' : 'none';
             showView('listView');

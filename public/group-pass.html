@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Group pass | WTS Tickets</title>
+    <meta name="theme-color" content="#1a1f3c">
+    <script>
+    (function(){
+      var saved = localStorage.getItem('wts-theme');
+      document.documentElement.setAttribute('data-theme', saved || 'light');
+    })();
+    </script>
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="group-pages.css">
+</head>
+<body>
+    <nav class="page-nav">
+        <a href="/"><img src="/logo-nav.svg" alt="Will's Tech Support"></a>
+        <a href="/my-tickets.html">My Tickets</a>
+    </nav>
+    <div class="wrap">
+        <div id="loading" class="panel center desc">Loading...</div>
+        <div id="notFound" class="panel center" style="display:none;">
+            <div class="title">Pass not found</div>
+            <div class="desc" style="margin:0;">This pass may have been removed by the organizer. You can find your current tickets on <a href="/my-tickets.html">My Tickets</a>.</div>
+        </div>
+
+        <div id="main" style="display:none;">
+            <div class="panel center" id="welcome" style="display:none;">
+                <div class="title">You're signed up</div>
+                <div class="desc" style="margin:0;">We've emailed you this pass too. Show the code below at the door of each event.</div>
+            </div>
+
+            <div class="hero" id="hero">
+                <div class="kicker" id="currentLabel">Next event</div>
+                <h1 id="currentName"></h1>
+                <p id="currentMeta"></p>
+            </div>
+
+            <div class="panel center">
+                <div class="section-label" id="groupName" style="margin-top:0;"></div>
+                <div class="title" id="holderName"></div>
+                <img class="qr" id="qr" alt="Group pass QR code" width="220" height="220">
+                <div class="token" id="token"></div>
+                <div id="checkedIn" class="desc" style="display:none;margin:10px 0 0;">You're checked in to this event.</div>
+                <a class="wallet-link" id="wallet" style="display:none;"><img src="/apple-wallet-badge.png" alt="Add to Apple Wallet"></a>
+                <div class="desc" style="margin:14px 0 0;font-size:13px;">This code stays the same for every event in the group.</div>
+            </div>
+
+            <div class="panel">
+                <div class="section-label" id="scheduleLabel">Schedule</div>
+                <ul class="event-list" id="eventList"></ul>
+            </div>
+        </div>
+
+        <div class="footer-note"><a href="/privacy.html">Privacy</a> &middot; <a href="/terms.html">Terms</a></div>
+    </div>
+
+<script>
+    function esc(s) {
+        return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function fmtWhen(e) {
+        if (!e.time) return '';
+        const d = new Date(e.time);
+        if (isNaN(d.getTime())) return '';
+        const opts = { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' };
+        try { if (e.timezone) opts.timeZone = e.timezone; return d.toLocaleString(undefined, opts); }
+        catch { delete opts.timeZone; return d.toLocaleString(undefined, opts); }
+    }
+    function textOn(hex) {
+        const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+        if (!m) return '#fff';
+        const n = parseInt(m[1], 16);
+        const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+        return lum > 0.6 ? '#111' : '#fff';
+    }
+    const params = new URLSearchParams(location.search);
+    const token = params.get('t');
+
+    async function load() {
+        let p = null;
+        if (token) {
+            try {
+                const r = await fetch(`/api/group-pass/${encodeURIComponent(token)}`, { cache: 'no-store' });
+                if (r.ok) p = await r.json();
+            } catch {}
+        }
+        document.getElementById('loading').style.display = 'none';
+        if (!p) { document.getElementById('notFound').style.display = 'block'; return; }
+
+        document.title = `${p.group.name} | Group pass`;
+        if (params.get('new') === '1') document.getElementById('welcome').style.display = 'block';
+        const c = p.current;
+        const color = (c && c.color) || p.group.color || '#4f46e5';
+        const hero = document.getElementById('hero');
+        hero.style.background = color;
+        hero.style.color = textOn(color);
+        document.getElementById('currentLabel').textContent = !c ? 'Group pass' : (p.finished ? 'Last event' : 'Next event');
+        document.getElementById('currentName').textContent = c ? c.name : p.group.name;
+        document.getElementById('currentMeta').textContent = c ? [fmtWhen(c), c.location].filter(Boolean).join('\n') : 'Events will be announced soon.';
+        document.getElementById('groupName').textContent = p.group.name;
+        document.getElementById('holderName').textContent = p.name;
+        document.getElementById('qr').src = `/qr/${encodeURIComponent(p.token)}`;
+        document.getElementById('token').textContent = p.token;
+        document.getElementById('checkedIn').style.display = c && c.checkedIn ? 'block' : 'none';
+        if (p.walletAvailable) {
+            const w = document.getElementById('wallet');
+            w.href = `/api/pass/${encodeURIComponent(p.token)}.pkpass`;
+            w.style.display = 'inline-block';
+        }
+        document.getElementById('scheduleLabel').textContent = `Schedule  ·  attended ${p.attendedCount} of ${p.events.length}`;
+        document.getElementById('eventList').innerHTML = p.events.length ? p.events.map(e => {
+            const isCurrent = c && e.id === c.id && !p.finished;
+            const tag = e.attended ? '<span class="event-tag ok">Attended</span>'
+                : isCurrent ? '<span class="event-tag next">Next</span>'
+                : e.ended ? '<span class="event-tag">Missed</span>' : '';
+            return `<li class="${e.ended ? 'past' : ''}">
+                <span class="event-dot" style="background:${esc(e.color)}"></span>
+                <div><div class="event-name">${esc(e.name)}</div>
+                <div class="event-meta">${[fmtWhen(e), e.location].filter(Boolean).map(esc).join('<br>')}</div></div>
+                ${tag}
+            </li>`;
+        }).join('') : '<li><div class="event-meta">No events yet.</div></li>';
+        document.getElementById('main').style.display = 'block';
+    }
+    load();
+    // Keeps the "next event" current on a page left open at the door.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>

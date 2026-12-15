@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sign up | WTS Tickets</title>
+    <meta name="theme-color" content="#1a1f3c">
+    <script>
+    (function(){
+      var saved = localStorage.getItem('wts-theme');
+      document.documentElement.setAttribute('data-theme', saved || 'light');
+    })();
+    </script>
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="group-pages.css">
+</head>
+<body>
+    <nav class="page-nav">
+        <a href="/"><img src="/logo-nav.svg" alt="Will's Tech Support"></a>
+        <a href="/my-tickets.html">My Tickets</a>
+    </nav>
+    <div class="wrap">
+        <div id="loading" class="panel center desc">Loading...</div>
+        <div id="notFound" class="panel center" style="display:none;">
+            <div class="title">Sign-up link not found</div>
+            <div class="desc" style="margin:0;">This link may be out of date. Ask the organizer for a new one.</div>
+        </div>
+
+        <div id="main" style="display:none;">
+            <div class="hero" id="hero">
+                <div class="kicker">Event series</div>
+                <h1 id="groupName"></h1>
+                <p id="groupDesc"></p>
+            </div>
+
+            <div class="panel" id="formPanel">
+                <div class="title">Sign up once for every event</div>
+                <div class="desc">You'll get one group pass. Its QR code gets you into each event below, and any added later.</div>
+                <div id="formError" class="msg-error" style="display:none;"></div>
+                <form id="signupForm" novalidate>
+                    <div class="form-group">
+                        <label for="name">Full name</label>
+                        <input id="name" name="name" autocomplete="name" required maxlength="200">
+                    </div>
+                    <div class="form-group">
+                        <label for="email">Email</label>
+                        <input id="email" name="email" type="email" autocomplete="email" required maxlength="254">
+                    </div>
+                    <button type="submit" id="submitBtn">Get my group pass</button>
+                </form>
+            </div>
+
+            <div class="panel center" id="closedPanel" style="display:none;">
+                <div class="title">Sign-up is closed</div>
+                <div class="desc" style="margin:0;">The organizer isn't taking new sign-ups for this group right now.</div>
+            </div>
+
+            <div class="panel center" id="donePanel" style="display:none;">
+                <div class="title" id="doneTitle">You're in</div>
+                <div class="desc" id="doneDesc" style="margin:0;"></div>
+            </div>
+
+            <div class="panel" id="eventsPanel">
+                <div class="section-label">Upcoming events</div>
+                <ul class="event-list" id="eventList"></ul>
+            </div>
+        </div>
+
+        <div class="footer-note">
+            By signing up you agree to the <a href="/terms.html">Terms</a>. See how your details are used in the <a href="/privacy.html">Privacy Policy</a>.
+        </div>
+    </div>
+
+<script>
+    function esc(s) {
+        return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function fmtWhen(e) {
+        if (!e.time) return '';
+        const d = new Date(e.time);
+        if (isNaN(d.getTime())) return '';
+        const opts = { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' };
+        try { if (e.timezone) opts.timeZone = e.timezone; return d.toLocaleString(undefined, opts); }
+        catch { delete opts.timeZone; return d.toLocaleString(undefined, opts); }
+    }
+    // Black or white, whichever reads on the group's colour.
+    function textOn(hex) {
+        const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+        if (!m) return '#fff';
+        const n = parseInt(m[1], 16);
+        const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+        return lum > 0.6 ? '#111' : '#fff';
+    }
+    const groupId = new URLSearchParams(location.search).get('g');
+
+    async function load() {
+        let data = null;
+        if (groupId) {
+            try {
+                const r = await fetch(`/api/group/${encodeURIComponent(groupId)}/public`);
+                if (r.ok) data = await r.json();
+            } catch {}
+        }
+        document.getElementById('loading').style.display = 'none';
+        if (!data) { document.getElementById('notFound').style.display = 'block'; return; }
+        document.title = `${data.name} | WTS Tickets`;
+        document.getElementById('groupName').textContent = data.name;
+        document.getElementById('groupDesc').textContent = data.description || '';
+        const color = data.color || '#4f46e5';
+        document.getElementById('hero').style.background = color;
+        document.getElementById('hero').style.color = textOn(color);
+        document.getElementById('eventList').innerHTML = data.events.length
+            ? data.events.map(e => `<li>
+                <span class="event-dot" style="background:${esc(e.color)}"></span>
+                <div><div class="event-name">${esc(e.name)}</div>
+                <div class="event-meta">${[fmtWhen(e), e.location].filter(Boolean).map(esc).join('<br>')}</div></div>
+              </li>`).join('')
+            : '<li><div class="event-meta">Events will be announced soon. Sign up now and you will be included.</div></li>';
+        if (!data.registrationOpen) {
+            document.getElementById('formPanel').style.display = 'none';
+            document.getElementById('closedPanel').style.display = 'block';
+        }
+        document.getElementById('main').style.display = 'block';
+    }
+
+    document.getElementById('signupForm').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const errEl = document.getElementById('formError');
+        errEl.style.display = 'none';
+        const name = document.getElementById('name').value.trim();
+        const email = document.getElementById('email').value.trim();
+        if (!name || !email) {
+            errEl.textContent = 'Please enter your name and email.';
+            errEl.style.display = 'block';
+            return;
+        }
+        const btn = document.getElementById('submitBtn');
+        btn.disabled = true;
+        btn.textContent = 'Signing up...';
+        let r, body = {};
+        try {
+            r = await fetch(`/api/group/${encodeURIComponent(groupId)}/register`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, email }),
+            });
+            body = await r.json().catch(() => ({}));
+        } catch {
+            body = { error: 'Connection error. Please try again.' };
+        }
+        btn.disabled = false;
+        btn.textContent = 'Get my group pass';
+        if (!r || !r.ok) {
+            errEl.textContent = body.error || 'Something went wrong. Please try again.';
+            errEl.style.display = 'block';
+            return;
+        }
+        if (body.token) {
+            location.href = `/g/${encodeURIComponent(body.token)}?new=1`;
+            return;
+        }
+        document.getElementById('formPanel').style.display = 'none';
+        document.getElementById('doneTitle').textContent = 'Check your email';
+        document.getElementById('doneDesc').textContent = 'That address is already signed up for this group. We have sent its group pass to it again.';
+        document.getElementById('donePanel').style.display = 'block';
+    });
+
+    load();
+</script>
+</body>
+</html>

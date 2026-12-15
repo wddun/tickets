@@ -740,6 +740,49 @@ try {
 // column existed stay NULL and are left alone (nothing to tie them to).
 try { db.exec(`ALTER TABLE voidedTickets ADD COLUMN eventId TEXT`); } catch {}
 
+// Event groups: a set of events one person attends with a single group pass.
+// Each event in a group is still a normal event and each member still holds a
+// normal ticket in it (tickets.groupMemberId says whose), so capacity, check-in
+// lists, offline backup and the audit log need nothing new. groupMembers.token
+// is the pass's QR code and never changes; /api/validate resolves it to the
+// member's ticket for whichever event the scanner is set to. passKey records
+// what the member's Wallet pass last showed, so the pass sweep can tell when
+// the "next event" on it has moved on.
+try {
+    db.exec(`
+        CREATE TABLE IF NOT EXISTS eventGroups (
+            id TEXT PRIMARY KEY,
+            userId TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT,
+            color TEXT,
+            registrationOpen INTEGER NOT NULL DEFAULT 1,
+            createdAt TEXT,
+            updatedAt TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_eventGroups_userId ON eventGroups(userId);
+        CREATE TABLE IF NOT EXISTS groupMembers (
+            id TEXT PRIMARY KEY,
+            groupId TEXT NOT NULL,
+            token TEXT UNIQUE NOT NULL,
+            name TEXT,
+            firstName TEXT,
+            lastName TEXT,
+            email TEXT,
+            source TEXT,
+            passKey TEXT,
+            createdAt TEXT,
+            updatedAt TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_groupMembers_groupId ON groupMembers(groupId);
+        CREATE INDEX IF NOT EXISTS idx_groupMembers_email_lower ON groupMembers(lower(email));
+    `);
+} catch {}
+try { db.exec(`ALTER TABLE events ADD COLUMN groupId TEXT`); } catch {}
+try { db.exec(`ALTER TABLE tickets ADD COLUMN groupMemberId TEXT`); } catch {}
+try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tickets_groupMemberId ON tickets(groupMemberId)`); } catch {}
+try { db.exec(`CREATE INDEX IF NOT EXISTS idx_events_groupId ON events(groupId)`); } catch {}
+
 // ── One-time migration from db.json ──────────────────────────────────────────
 
 const migrationFlag = path.join(__dirname, 'db-migrated.flag');
@@ -1331,6 +1374,46 @@ export const stmt = {
         deleteById: db.prepare(`DELETE FROM giveawayWinners WHERE id=? AND eventId=?`),
         deleteByEventId: db.prepare(`DELETE FROM giveawayWinners WHERE eventId=?`),
     },
+    eventGroups: {
+        byId: db.prepare('SELECT * FROM eventGroups WHERE id=?'),
+        byUserId: db.prepare('SELECT * FROM eventGroups WHERE userId=? ORDER BY createdAt'),
+        insert: db.prepare(`INSERT INTO eventGroups (id, userId, name, description, color, registrationOpen, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?)`),
+        update: db.prepare(`UPDATE eventGroups SET name=?, description=?, color=?, registrationOpen=?, updatedAt=? WHERE id=?`),
+        deleteById: db.prepare('DELETE FROM eventGroups WHERE id=?'),
+    },
+    groupMembers: {
+        byId: db.prepare('SELECT * FROM groupMembers WHERE id=?'),
+        byToken: db.prepare('SELECT * FROM groupMembers WHERE token=?'),
+        byGroupId: db.prepare('SELECT * FROM groupMembers WHERE groupId=? ORDER BY lower(name), createdAt'),
+        countByGroupId: db.prepare('SELECT COUNT(*) AS cnt FROM groupMembers WHERE groupId=?'),
+        byGroupAndEmail: db.prepare('SELECT * FROM groupMembers WHERE groupId=? AND lower(email)=? LIMIT 1'),
+        // `email` must already be lowercased.
+        byEmail: db.prepare('SELECT * FROM groupMembers WHERE lower(email)=? ORDER BY createdAt'),
+        insert: db.prepare(`INSERT INTO groupMembers (id, groupId, token, name, firstName, lastName, email, source, passKey, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)`),
+        updateInfo: db.prepare(`UPDATE groupMembers SET name=?, firstName=?, lastName=?, email=?, updatedAt=? WHERE id=?`),
+        setPassKey: db.prepare(`UPDATE groupMembers SET passKey=?, updatedAt=? WHERE id=?`),
+        withWalletDevices: db.prepare(`SELECT * FROM groupMembers WHERE token IN (SELECT DISTINCT serialNumber FROM walletDevices)`),
+        deleteById: db.prepare('DELETE FROM groupMembers WHERE id=?'),
+        deleteByGroupId: db.prepare('DELETE FROM groupMembers WHERE groupId=?'),
+    },
+    groupLinks: {
+        eventsByGroupId: db.prepare('SELECT * FROM events WHERE groupId=?'),
+        setEventGroup: db.prepare('UPDATE events SET groupId=? WHERE id=?'),
+        clearGroupFromEvents: db.prepare('UPDATE events SET groupId=NULL WHERE groupId=?'),
+        ticketForMember: db.prepare('SELECT * FROM tickets WHERE eventId=? AND groupMemberId=? LIMIT 1'),
+        ticketsForMember: db.prepare('SELECT * FROM tickets WHERE groupMemberId=?'),
+        // Every ticket in the group's events that belongs to one of its members —
+        // what the attendance leaderboard counts.
+        ticketsForGroup: db.prepare(`SELECT t.* FROM tickets t JOIN events e ON e.id = t.eventId
+            WHERE e.groupId=? AND t.groupMemberId IS NOT NULL`),
+        setTicketMember: db.prepare('UPDATE tickets SET groupMemberId=? WHERE id=?'),
+        unlinkMemberTickets: db.prepare('UPDATE tickets SET groupMemberId=NULL WHERE groupMemberId=?'),
+        insertTicket: db.prepare(`INSERT INTO tickets (id, eventId, token, registrationId, name, firstName, lastName, email, customFields, used_at, reentry_status, passHash, updated_at, created_at, wallet_downloaded_at, groupMemberId) VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,?,NULL,?)`),
+        updateTicketHolder: db.prepare(`UPDATE tickets SET name=?, firstName=?, lastName=?, email=?, updated_at=? WHERE groupMemberId=?`),
+        unlinkedTicketsByEventAndEmail: db.prepare(`SELECT * FROM tickets WHERE eventId=? AND groupMemberId IS NULL AND lower(email)=? ORDER BY created_at LIMIT 1`),
+        unlinkedTicketsByEvent: db.prepare(`SELECT * FROM tickets WHERE eventId=? AND groupMemberId IS NULL AND email IS NOT NULL AND email != '' ORDER BY created_at`),
+        voidedGroupPassesBefore: db.prepare(`SELECT token FROM voidedTickets WHERE eventId LIKE 'group:%' AND voidedAt < ?`),
+    },
 };
 
 // Dynamic IN clause helper for walletDevices serial lookup
@@ -1440,6 +1523,12 @@ export const purgeExpiredDeletions = db.transaction((retentionMs, now = Date.now
         }
         retention.removeDeletedEvent.run(row.eventId);
         events++;
+    }
+    // A removed group pass leaves a tombstone (eventId 'group:<id>') so Wallet
+    // can be told it's void; it goes on the same schedule as an event's.
+    for (const { token } of stmt.groupLinks.voidedGroupPassesBefore.all(cutoff)) {
+        retention.voidedDeleteByToken.run(token);
+        retention.walletDeleteBySerial.run(token);
     }
     for (const row of retention.expiredDeletedAccounts.all(cutoff)) {
         retention.auditDeleteAccountLevel.run(row.userId);

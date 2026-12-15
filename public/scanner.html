@@ -2119,17 +2119,71 @@ async function loadEvents() {
 }
 
 // ── Full-screen event picker (logged-in users) ─────────────
+// Event groups: /scanner.html?group=<id> is a group's own scanner. It keeps the
+// picker to that group's events (remembered on this device until "Show all
+// events"), so door staff choose which event they're on before scanning
+// anyone's group pass. Without it, grouped events are listed under their group.
+const GROUP_FILTER_KEY = 'scannerGroupId';
+(function rememberGroupParam() {
+    const g = new URLSearchParams(location.search).get('group');
+    if (!g) return;
+    localStorage.setItem(GROUP_FILTER_KEY, g);
+    // A different group's scanner must not reuse the last event chosen.
+    localStorage.removeItem('selectedEventId');
+    const u = new URL(location.href);
+    u.searchParams.delete('group');
+    history.replaceState(null, '', u.pathname + u.search + u.hash);
+})();
+
+function eventPickerTime(e) {
+    if (!e.time) return '';
+    const d = new Date(e.time);
+    if (isNaN(d.getTime())) return '';
+    const opts = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+    try { if (e.timezone) opts.timeZone = e.timezone; return d.toLocaleString(undefined, opts); }
+    catch { delete opts.timeZone; return d.toLocaleString(undefined, opts); }
+}
+function eventPickerRow(e) {
+    const when = eventPickerTime(e);
+    return `
+            <button class="event-picker-row" onclick="pickEvent('${escAttr(e.id)}')">
+                <span class="event-picker-dot" style="background:${escAttr(e.color || '#6366f1')};"></span>
+                <span class="event-picker-name">${escHtml(e.name)}${when ? `<span style="display:block;font-size:12px;font-weight:500;opacity:.6;">${escHtml(when)}</span>` : ''}</span>
+            </button>`;
+}
+function byEventTime(a, b) {
+    const ta = a.time ? Date.parse(a.time) : NaN, tb = b.time ? Date.parse(b.time) : NaN;
+    if (isNaN(ta) || isNaN(tb)) return isNaN(ta) - isNaN(tb);
+    return ta - tb;
+}
+function clearGroupFilter() {
+    localStorage.removeItem(GROUP_FILTER_KEY);
+    openEventPicker();
+}
+
 async function openEventPicker() {
     await loadEvents(); // always fresh — a just-created event should show up immediately
     const list = document.getElementById('eventPickerList');
-    list.innerHTML = events.length
-        ? events.map(e => `
-            <button class="event-picker-row" onclick="pickEvent('${escAttr(e.id)}')">
-                <span class="event-picker-dot" style="background:${escAttr(e.color || '#6366f1')};"></span>
-                <span class="event-picker-name">${escHtml(e.name)}</span>
-            </button>
-        `).join('')
-        : '<div style="color:rgba(255,255,255,0.5);font-size:14px;text-align:center;padding:12px 0;">No events yet.</div>';
+    const groupFilter = localStorage.getItem(GROUP_FILTER_KEY);
+    const inGroup = groupFilter ? events.filter(e => e.groupId === groupFilter).sort(byEventTime) : [];
+    const sectionHead = (text) => `<div style="color:rgba(255,255,255,0.55);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;margin:14px 2px 6px;">${escHtml(text)}</div>`;
+    if (groupFilter && inGroup.length) {
+        list.innerHTML = sectionHead(`${inGroup[0].groupName || 'Group'}: which event are you scanning for?`)
+            + inGroup.map(eventPickerRow).join('')
+            + `<button type="button" class="event-picker-row" style="justify-content:center;opacity:.7;" onclick="clearGroupFilter()"><span class="event-picker-name">Show all events</span></button>`;
+    } else {
+        if (groupFilter) localStorage.removeItem(GROUP_FILTER_KEY);
+        const loose = events.filter(e => !e.groupId);
+        const groups = new Map();
+        for (const e of events.filter(e => e.groupId)) {
+            if (!groups.has(e.groupId)) groups.set(e.groupId, []);
+            groups.get(e.groupId).push(e);
+        }
+        list.innerHTML = events.length
+            ? loose.map(eventPickerRow).join('')
+                + [...groups.values()].map(g => sectionHead(`Group: ${g[0].groupName || 'Event group'}`) + g.sort(byEventTime).map(eventPickerRow).join('')).join('')
+            : '<div style="color:rgba(255,255,255,0.5);font-size:14px;text-align:center;padding:12px 0;">No events yet.</div>';
+    }
 
     // Only offer a way to back out once an event is already locked in —
     // a first-time visitor must choose one to get past this screen at all.

@@ -1257,6 +1257,63 @@ struct EventPickerSheet: View {
         }
     }
 
+    private var ungroupedEvents: [Event] { events.filter { $0.groupId == nil } }
+
+    // Grouped events, in the order their groups first appear, each group's
+    // events soonest first (ISO times sort as strings; undated ones last).
+    private var eventGroups: [(id: String, name: String, events: [Event])] {
+        var order: [String] = []
+        var byGroup: [String: [Event]] = [:]
+        for event in events {
+            guard let gid = event.groupId else { continue }
+            if byGroup[gid] == nil { order.append(gid) }
+            byGroup[gid, default: []].append(event)
+        }
+        return order.map { gid in
+            let list = (byGroup[gid] ?? []).sorted { ($0.time ?? "~") < ($1.time ?? "~") }
+            return (id: gid, name: list.first?.groupName ?? "Event group", events: list)
+        }
+    }
+
+    private static let pickerTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f
+    }()
+
+    private func pickerTime(_ iso: String?) -> String? {
+        guard let iso else { return nil }
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = withFraction.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        return date.map { Self.pickerTimeFormatter.string(from: $0) }
+    }
+
+    @ViewBuilder
+    private func eventRow(_ event: Event, showTime: Bool = false) -> some View {
+        Button {
+            onSelectEvent(event)
+            dismiss()
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(colorFromHex(event.color) ?? Color.accentColor)
+                    .frame(width: 9, height: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(event.name)
+                        .foregroundStyle(.primary)
+                    if showTime, let when = pickerTime(event.time) {
+                        Text(when)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     @ViewBuilder
     private var sheetContent: some View {
         List {
@@ -1281,21 +1338,22 @@ struct EventPickerSheet: View {
                         ProgressView()
                     } else if events.isEmpty {
                         Text("No events yet.").foregroundStyle(.secondary)
+                    } else if ungroupedEvents.isEmpty {
+                        Text("All your events are in groups below.").foregroundStyle(.secondary)
                     } else {
-                        ForEach(events) { event in
-                            Button {
-                                onSelectEvent(event)
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(colorFromHex(event.color) ?? Color.accentColor)
-                                        .frame(width: 9, height: 9)
-                                    Text(event.name)
-                                        .foregroundStyle(.primary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
+                        ForEach(ungroupedEvents) { event in
+                            eventRow(event)
+                        }
+                    }
+                }
+
+                // One section per event group: pick the event you're on, then
+                // scan anyone's group pass and it checks into that event.
+                ForEach(eventGroups, id: \.id) { group in
+                    Section(header: Text("Group: \(group.name)"),
+                            footer: Text("Group passes work at whichever of these events you choose.")) {
+                        ForEach(group.events) { event in
+                            eventRow(event, showTime: true)
                         }
                     }
                 }

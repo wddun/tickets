@@ -12,6 +12,8 @@ A full-stack ticket registration and check-in system built for live events. Hand
 - Custom fields per event
 - Capacity limits with automatic enforcement
 - Email delivery via AWS SES
+- Event groups: one sign-up and one fixed-QR group pass for a series of free events, with an
+  attendance leaderboard (print / CSV). Managed at `/groups.html`
 
 ### Scanning & Check-In
 - **iOS native app** — camera-based QR scanner with instant audio/haptic feedback and fullscreen color flash

@@ -45,6 +45,12 @@ struct Event: Codable, Identifiable, Hashable {
     // undo_checkin]` — see SCAN_LINK_CAPABILITIES). nil only for a copy
     // decoded before this field existed.
     var capabilities: [String]? = nil
+    // Event groups: set when this event belongs to a group, whose members
+    // scan in with one group pass. The server resolves that pass to the
+    // member's ticket for whichever event the scanner is set to, so the app
+    // only uses these to list a group's events together in the picker.
+    var groupId: String? = nil
+    var groupName: String? = nil
 
     struct EventLocation: Codable, Hashable {
         let name: String?

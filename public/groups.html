@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Event groups | WTS Tickets</title>
+    <meta name="theme-color" content="#1a1f3c">
+    <script>
+    (function(){
+      var saved = localStorage.getItem('wts-theme');
+      document.documentElement.setAttribute('data-theme', saved || 'light');
+    })();
+    </script>
+    <link rel="stylesheet" href="style.css">
+    <script src="/help-content.js"></script>
+    <style>
+        body { justify-content: flex-start; background: var(--bg); }
+        .page-nav {
+            background: var(--navy); padding: 0 20px; height: 52px;
+            display: flex; align-items: center; justify-content: space-between;
+        }
+        .page-nav img { height: 24px; }
+        .page-nav a { font-size: 13px; color: rgba(255,255,255,.7); font-weight: 500; text-decoration: none; }
+        .page-nav a:hover { color: #fff; }
+        .wrap { width: 100%; max-width: 980px; margin: 0 auto; padding: 24px 16px 48px; }
+        h1 { font-size: 24px; font-weight: 800; color: var(--text); margin: 0 0 4px; }
+        h2 { font-size: 17px; font-weight: 800; color: var(--text); margin: 0 0 12px; }
+        .sub { font-size: 14px; color: var(--text-muted); margin-bottom: 20px; line-height: 1.5; }
+        .card {
+            background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+            box-shadow: var(--shadow); padding: 20px; margin-bottom: 16px;
+        }
+        .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+        .row > .form-group { flex: 1 1 180px; margin-bottom: 0; }
+        .btn-sm {
+            display: inline-flex; align-items: center; gap: 6px; width: auto; min-height: 0;
+            padding: 8px 13px; font-size: 13px; font-weight: 600;
+        }
+        .btn-ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+        .btn-ghost:hover { background: var(--badge-bg, rgba(0,0,0,.05)); }
+        .btn-danger { background: #b91c1c; }
+        .btn-danger:hover { background: #991b1b; }
+        .group-tile {
+            display: flex; gap: 14px; align-items: center; padding: 14px; border: 1px solid var(--border);
+            border-radius: 12px; margin-bottom: 10px; cursor: pointer; background: var(--card);
+        }
+        .group-tile:hover { border-color: var(--text-muted); }
+        .swatch { width: 14px; height: 40px; border-radius: 6px; flex: none; }
+        .tile-name { font-weight: 800; color: var(--text); font-size: 15px; }
+        .tile-meta { font-size: 13px; color: var(--text-muted); }
+        .tabs { display: flex; gap: 6px; margin: 14px 0 16px; flex-wrap: wrap; }
+        .tab { width: auto; min-height: 0; padding: 8px 14px; font-size: 13px; font-weight: 700; background: transparent; color: var(--text-muted); border: 1px solid var(--border); }
+        .tab.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--text-muted); padding: 8px 6px; border-bottom: 1px solid var(--border); }
+        td { padding: 10px 6px; border-bottom: 1px solid var(--border); color: var(--text); vertical-align: middle; }
+        td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+        .muted { color: var(--text-muted); font-size: 13px; }
+        .actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+        .msg { font-size: 13px; padding: 10px 12px; border-radius: 10px; margin: 10px 0; display: none; }
+        .msg.ok { display: block; background: #dcfce7; color: #166534; }
+        .msg.err { display: block; background: var(--danger-soft-bg); color: var(--danger-soft-text); }
+        .link-box { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+        .link-box input { flex: 1; font-family: monospace; font-size: 12px; }
+        .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; color: var(--text); margin: 10px 0; font-weight: 500; }
+        .check input { width: auto; margin-top: 3px; }
+        .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--badge-bg, #eef); color: var(--text-muted); }
+        .rank { font-weight: 800; width: 40px; }
+        .help-btn { width: 20px; height: 20px; min-height: 0; padding: 0; border-radius: 50%; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--text-muted); border: 1px solid var(--border); vertical-align: middle; margin-left: 6px; }
+        .help-pop { display: none; font-size: 13px; color: var(--text-muted); line-height: 1.55; background: var(--badge-bg, #f5f5fa); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+        .help-pop.open { display: block; }
+        .print-only { display: none; }
+        @media print {
+            body { background: #fff; }
+            .page-nav, .no-print, .tabs, #listView, .card:not(.print-card) { display: none !important; }
+            .print-card { box-shadow: none; border: none; padding: 0; }
+            .print-only { display: block; }
+            td, th { color: #000; }
+        }
+    </style>
+</head>
+<body>
+    <nav class="page-nav">
+        <a href="/dashboard.html"><img src="/logo-nav.svg" alt="Will's Tech Support"></a>
+        <a href="/dashboard.html">Back to dashboard</a>
+    </nav>
+    <div class="wrap">
+        <!-- All groups -->
+        <div id="listView">
+            <h1>Event groups</h1>
+            <div class="sub">A group is a set of events people sign up for once. Each person gets one group pass whose QR code works at every event in the group, and always shows their next event.<button type="button" class="help-btn" data-help="groups.overview" aria-label="Help">?</button></div>
+            <div class="help-pop" data-help-pop="groups.overview"></div>
+            <div class="card">
+                <h2>New group</h2>
+                <form id="createForm" class="row">
+                    <div class="form-group"><label for="newName">Name</label><input id="newName" maxlength="120" placeholder="Spring meetup series" required></div>
+                    <div class="form-group" style="flex:0 0 90px;"><label for="newColor">Colour</label><input id="newColor" type="color" value="#4f46e5" style="height:44px;padding:4px;"></div>
+                    <button type="submit" class="btn-sm" style="height:44px;">Create group</button>
+                </form>
+                <div class="msg" id="createMsg"></div>
+            </div>
+            <div id="groupList"></div>
+        </div>
+
+        <!-- One group -->
+        <div id="groupView" style="display:none;">
+            <div class="no-print" style="margin-bottom:10px;"><a href="#" id="backLink" class="muted">&larr; All groups</a></div>
+            <h1 id="gName"></h1>
+            <div class="sub" id="gMeta"></div>
+            <div class="tabs no-print">
+                <button type="button" class="tab active" data-tab="events">Events</button>
+                <button type="button" class="tab" data-tab="members">People</button>
+                <button type="button" class="tab" data-tab="leaderboard">Attendance</button>
+                <button type="button" class="tab" data-tab="settings">Settings and links</button>
+            </div>
+
+            <div data-pane="events">
+                <div class="card">
+                    <h2>Events in this group</h2>
+                    <table>
+                        <thead><tr><th>Event</th><th>When</th><th class="num">Tickets</th><th class="num">Checked in</th><th></th></tr></thead>
+                        <tbody id="eventRows"></tbody>
+                    </table>
+                    <div class="msg" id="eventsMsg"></div>
+                </div>
+                <div class="card no-print">
+                    <h2>New event in this group</h2>
+                    <form id="newEventForm">
+                        <div class="row">
+                            <div class="form-group"><label for="evName">Name</label><input id="evName" maxlength="200" required></div>
+                            <div class="form-group"><label for="evStart">Starts</label><input id="evStart" type="datetime-local" required></div>
+                            <div class="form-group"><label for="evEnd">Ends (optional)</label><input id="evEnd" type="datetime-local"></div>
+                        </div>
+                        <div class="row" style="margin-top:10px;">
+                            <div class="form-group"><label for="evLoc">Venue (optional)</label><input id="evLoc" maxlength="200"></div>
+                        </div>
+                        <label class="check"><input type="checkbox" id="evAddMembers" checked> Give everyone in the group a ticket to this event</label>
+                        <button type="submit" class="btn-sm">Create event</button>
+                    </form>
+                    <div class="muted" style="margin-top:10px;">Set capacity, the email template and everything else from the event's settings in the dashboard as usual.</div>
+                </div>
+                <div class="card no-print">
+                    <h2>Add an existing event</h2>
+                    <div class="row">
+                        <div class="form-group"><label for="existingEvent">Event</label><select id="existingEvent"></select></div>
+                        <button type="button" class="btn-sm" id="addExistingBtn" style="height:44px;">Add to group</button>
+                    </div>
+                    <label class="check"><input type="checkbox" id="exAddMembers" checked> Give everyone in the group a ticket to this event</label>
+                    <label class="check"><input type="checkbox" id="exImport"> Also make the people already registered for this event members of the group (they are not emailed)</label>
+                    <div class="muted">Only free events you can manage, that aren't already in a group, are listed.</div>
+                </div>
+            </div>
+
+            <div data-pane="members" style="display:none;">
+                <div class="card no-print">
+                    <h2>Add a person</h2>
+                    <form id="addMemberForm" class="row">
+                        <div class="form-group"><label for="mName">Name</label><input id="mName" maxlength="200" required></div>
+                        <div class="form-group"><label for="mEmail">Email</label><input id="mEmail" type="email" maxlength="254"></div>
+                        <button type="submit" class="btn-sm" style="height:44px;">Add</button>
+                    </form>
+                    <label class="check"><input type="checkbox" id="mSendEmail" checked> Email them their group pass</label>
+                    <div class="muted">They're signed up straight away: they get a ticket to every upcoming event in the group (where there's room) and any event added later.</div>
+                    <div class="msg" id="memberMsg"></div>
+                </div>
+                <div class="card">
+                    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <h2 style="margin:0;" id="memberCount">People</h2>
+                        <input id="memberSearch" placeholder="Search" style="max-width:220px;">
+                    </div>
+                    <table>
+                        <thead><tr><th>Name</th><th>Email</th><th class="num">Attended</th><th></th></tr></thead>
+                        <tbody id="memberRows"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div data-pane="leaderboard" style="display:none;">
+                <div class="card print-card">
+                    <div class="print-only"><h1 id="printTitle"></h1><div class="muted" id="printDate"></div><br></div>
+                    <div class="row no-print" style="justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <h2 style="margin:0;">Who has been to the most events<button type="button" class="help-btn" data-help="groups.leaderboard" aria-label="Help">?</button></h2>
+                        <div class="actions">
+                            <button type="button" class="btn-sm btn-ghost" id="printBtn">Print</button>
+                            <a class="btn-sm" id="csvBtn" style="text-decoration:none;color:#fff;background:var(--navy);border-radius:10px;">Export CSV</a>
+                        </div>
+                    </div>
+                    <div class="help-pop no-print" data-help-pop="groups.leaderboard"></div>
+                    <table>
+                        <thead><tr><th class="rank">#</th><th>Name</th><th class="num">Attended</th><th class="num">Events so far</th><th class="num">Rate</th><th>Last check-in</th></tr></thead>
+                        <tbody id="boardRows"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div data-pane="settings" style="display:none;">
+                <div class="card">
+                    <h2>Links</h2>
+                    <label>Sign-up link (one form for the whole group)</label>
+                    <div class="link-box"><input id="regLink" readonly><button type="button" class="btn-sm btn-ghost" data-copy="regLink">Copy</button><a class="btn-sm btn-ghost" id="regOpen" target="_blank" rel="noopener" style="text-decoration:none;">Open</a></div>
+                    <label>Group scanner (choose the event, then scan anyone's group pass)<button type="button" class="help-btn" data-help="groups.scanning" aria-label="Help">?</button></label>
+                    <div class="help-pop" data-help-pop="groups.scanning"></div>
+                    <div class="link-box"><input id="scanLink" readonly><button type="button" class="btn-sm btn-ghost" data-copy="scanLink">Copy</button><a class="btn-sm btn-ghost" id="scanOpen" target="_blank" rel="noopener" style="text-decoration:none;">Open</a></div>
+                </div>
+                <div class="card">
+                    <h2>Settings</h2>
+                    <form id="settingsForm">
+                        <div class="row">
+                            <div class="form-group"><label for="sName">Name</label><input id="sName" maxlength="120" required></div>
+                            <div class="form-group" style="flex:0 0 90px;"><label for="sColor">Colour</label><input id="sColor" type="color" style="height:44px;padding:4px;"></div>
+                        </div>
+                        <div class="form-group" style="margin-top:10px;"><label for="sDesc">Description (shown on the sign-up page)</label><textarea id="sDesc" rows="3" maxlength="1000" style="width:100%;"></textarea></div>
+                        <label class="check"><input type="checkbox" id="sOpen"> Sign-up link is open</label>
+                        <button type="submit" class="btn-sm">Save</button>
+                    </form>
+                    <div class="msg" id="settingsMsg"></div>
+                </div>
+                <div class="card">
+                    <h2>Delete group</h2>
+                    <div class="muted" style="margin-bottom:12px;">The events and every ticket in them stay as they are. Only the group and its passes go: group passes stop scanning, and each person's ticket for each event stays on that event's guest list.</div>
+                    <button type="button" class="btn-sm btn-danger" id="deleteGroupBtn">Delete group</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+<script>
+    function esc(s) {
+        return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function fmtWhen(e) {
+        if (!e || !e.time) return 'No date';
+        const d = new Date(e.time);
+        if (isNaN(d.getTime())) return 'No date';
+        const opts = { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' };
+        try { if (e.timezone) opts.timeZone = e.timezone; return d.toLocaleString(undefined, opts); }
+        catch { delete opts.timeZone; return d.toLocaleString(undefined, opts); }
+    }
+    function fmtStamp(iso) {
+        if (!iso) return '';
+        const d = new Date(iso);
+        return isNaN(d.getTime()) ? '' : d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+    }
+    async function api(method, url, body) {
+        const r = await fetch(url, {
+            method, credentials: 'same-origin',
+            headers: body ? { 'Content-Type': 'application/json' } : {},
+            body: body ? JSON.stringify(body) : undefined,
+        });
+        if (r.status === 401) { location.href = '/login.html'; throw new Error('Signed out'); }
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || 'Something went wrong');
+        return data;
+    }
+    function say(id, text, ok = true) {
+        const el = document.getElementById(id);
+        el.textContent = text;
+        el.className = 'msg ' + (ok ? 'ok' : 'err');
+        if (ok) setTimeout(() => { if (el.textContent === text) el.className = 'msg'; }, 6000);
+    }
+
+    // Help text lives in help-content.js with the dashboard's.
+    document.addEventListener('click', (ev) => {
+        const b = ev.target.closest('[data-help]');
+        if (!b) return;
+        const key = b.dataset.help;
+        const pop = document.querySelector(`[data-help-pop="${key}"]`);
+        const entry = (window.HELP_CONTENT || {})[key];
+        if (!pop) return;
+        // Entries are author-written (help-content.js), so their inline HTML is trusted.
+        if (!pop.innerHTML && entry) pop.innerHTML = `<strong>${esc(entry.title || '')}</strong><br>${entry.summary || ''}`
+            + (entry.details && entry.details.length ? `<ul style="margin:6px 0 0 18px;padding:0;">${entry.details.map(d => `<li>${d}</li>`).join('')}</ul>` : '');
+        pop.classList.toggle('open');
+    });
+
+    let groupId = null, groupData = null, members = [];
+
+    async function showList() {
+        groupId = null;
+        document.getElementById('groupView').style.display = 'none';
+        document.getElementById('listView').style.display = 'block';
+        document.title = 'Event groups | WTS Tickets';
+        const groups = await api('GET', '/api/groups');
+        document.getElementById('groupList').innerHTML = groups.length ? groups.map(g => `
+            <div class="group-tile" data-open="${esc(g.id)}">
+                <span class="swatch" style="background:${esc(g.color || '#4f46e5')}"></span>
+                <div style="flex:1;min-width:0;">
+                    <div class="tile-name">${esc(g.name)}</div>
+                    <div class="tile-meta">${g.eventCount} event${g.eventCount === 1 ? '' : 's'} &middot; ${g.memberCount} ${g.memberCount === 1 ? 'person' : 'people'}${g.nextEvent ? ` &middot; next: ${esc(g.nextEvent.name)}, ${esc(fmtWhen(g.nextEvent))}` : ''}</div>
+                </div>
+                ${g.registrationOpen ? '' : '<span class="pill">Sign-up closed</span>'}
+            </div>`).join('') : '<div class="card muted">No groups yet. Create one above, then add events and people to it.</div>';
+    }
+
+    document.getElementById('groupList').addEventListener('click', (ev) => {
+        const t = ev.target.closest('[data-open]');
+        if (t) location.hash = t.dataset.open;
+    });
+    document.getElementById('backLink').addEventListener('click', (ev) => { ev.preventDefault(); location.hash = ''; });
+
+    document.getElementById('createForm').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        try {
+            const r = await api('POST', '/api/groups', { name: document.getElementById('newName').value, color: document.getElementById('newColor').value });
+            document.getElementById('newName').value = '';
+            location.hash = r.group.id;
+        } catch (err) { say('createMsg', err.message, false); }
+    });
+
+    function showTab(name) {
+        document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+        document.querySelectorAll('[data-pane]').forEach(p => { p.style.display = p.dataset.pane === name ? 'block' : 'none'; });
+        if (name === 'members') loadMembers();
+        if (name === 'leaderboard') loadBoard();
+    }
+    document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
+
+    async function showGroup(id) {
+        groupId = id;
+        try { groupData = await api('GET', `/api/group/${encodeURIComponent(id)}`); }
+        catch { location.hash = ''; return; }
+        document.getElementById('listView').style.display = 'none';
+        document.getElementById('groupView').style.display = 'block';
+        renderGroup();
+        loadExistingEvents();
+        const active = document.querySelector('.tab.active')?.dataset.tab || 'events';
+        showTab(active);
+    }
+
+    function renderGroup() {
+        const g = groupData.group;
+        document.title = `${g.name} | Event groups`;
+        document.getElementById('gName').textContent = g.name;
+        document.getElementById('gMeta').textContent = `${g.eventCount} event${g.eventCount === 1 ? '' : 's'} · ${g.memberCount} ${g.memberCount === 1 ? 'person' : 'people'}${g.registrationOpen ? '' : ' · sign-up closed'}`;
+        document.getElementById('eventRows').innerHTML = groupData.events.length ? groupData.events.map(e => `
+            <tr>
+                <td><strong>${esc(e.name)}</strong>${e.ended ? ' <span class="pill">Ended</span>' : ''}</td>
+                <td class="muted">${esc(fmtWhen(e))}</td>
+                <td class="num">${e.ticketCount}${e.capacity ? ` / ${e.capacity}` : ''}</td>
+                <td class="num">${e.checkedIn}</td>
+                <td><div class="actions">
+                    <a class="btn-sm btn-ghost" style="text-decoration:none;" href="/dashboard.html?event=${encodeURIComponent(e.id)}">Open</a>
+                    ${!e.ended && e.memberTickets < g.memberCount ? `<button type="button" class="btn-sm btn-ghost" data-add-members="${esc(e.id)}">Add all people</button>` : ''}
+                    <button type="button" class="btn-sm btn-ghost" data-remove-event="${esc(e.id)}">Remove</button>
+                </div></td>
+            </tr>`).join('') : '<tr><td colspan="5" class="muted">No events yet. Create one below or add an existing event.</td></tr>';
+        document.getElementById('regLink').value = groupData.registrationUrl;
+        document.getElementById('regOpen').href = groupData.registrationUrl;
+        document.getElementById('scanLink').value = groupData.scannerUrl;
+        document.getElementById('scanOpen').href = groupData.scannerUrl;
+        document.getElementById('sName').value = g.name;
+        document.getElementById('sColor').value = /^#[0-9a-f]{6}$/i.test(g.color || '') ? g.color : '#4f46e5';
+        document.getElementById('sDesc').value = g.description || '';
+        document.getElementById('sOpen').checked = g.registrationOpen;
+        document.getElementById('csvBtn').href = `/api/group/${encodeURIComponent(g.id)}/leaderboard.csv`;
+        document.getElementById('printTitle').textContent = `${g.name}: attendance`;
+    }
+
+    async function refreshGroup() {
+        groupData = await api('GET', `/api/group/${encodeURIComponent(groupId)}`);
+        renderGroup();
+    }
+
+    async function loadExistingEvents() {
+        const sel = document.getElementById('existingEvent');
+        let events = [];
+        try { events = await api('GET', '/api/events'); } catch {}
+        const usable = events.filter(e => !e.groupId && !(e.ticketPrice > 0) && (e.isOwner || (e.capabilities || []).includes('manage_event')));
+        sel.innerHTML = usable.length
+            ? usable.map(e => `<option value="${esc(e.id)}">${esc(e.name)}${e.time ? ` (${esc(fmtWhen(e))})` : ''}</option>`).join('')
+            : '<option value="">No events available</option>';
+        document.getElementById('addExistingBtn').disabled = !usable.length;
+    }
+
+    document.getElementById('eventRows').addEventListener('click', async (ev) => {
+        const add = ev.target.closest('[data-add-members]');
+        const rem = ev.target.closest('[data-remove-event]');
+        try {
+            if (add) {
+                add.disabled = true;
+                const r = await api('POST', `/api/group/${groupId}/events/${add.dataset.addMembers}/add-members`);
+                say('eventsMsg', `Issued ${r.sync.issued} ticket${r.sync.issued === 1 ? '' : 's'}.${r.sync.full ? ` ${r.sync.full} didn't fit (event full); they can still be let in at the door if a seat frees up.` : ''}`);
+                await refreshGroup();
+            } else if (rem) {
+                if (!confirm('Remove this event from the group? The event and its tickets stay, but group passes will stop working there.')) return;
+                await api('DELETE', `/api/group/${groupId}/events/${rem.dataset.removeEvent}`);
+                await refreshGroup();
+                loadExistingEvents();
+            }
+        } catch (err) { say('eventsMsg', err.message, false); }
+    });
+
+    document.getElementById('addExistingBtn').addEventListener('click', async () => {
+        const eventId = document.getElementById('existingEvent').value;
+        if (!eventId) return;
+        try {
+            const r = await api('POST', `/api/group/${groupId}/events`, {
+                eventId,
+                addMembers: document.getElementById('exAddMembers').checked,
+                importAttendees: document.getElementById('exImport').checked,
+            });
+            const parts = [];
+            if (r.sync?.issued) parts.push(`issued ${r.sync.issued} ticket${r.sync.issued === 1 ? '' : 's'}`);
+            if (r.sync?.full) parts.push(`${r.sync.full} didn't fit (event full)`);
+            if (r.imported) parts.push(`${r.imported} new ${r.imported === 1 ? 'person' : 'people'} added to the group`);
+            say('eventsMsg', `Event added${parts.length ? ': ' + parts.join(', ') : ''}.`);
+            await refreshGroup();
+            loadExistingEvents();
+        } catch (err) { say('eventsMsg', err.message, false); }
+    });
+
+    function localToIso(v) { if (!v) return null; const d = new Date(v); return isNaN(d.getTime()) ? null : d.toISOString(); }
+
+    document.getElementById('newEventForm').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        try {
+            const r = await api('POST', '/api/events', {
+                name: document.getElementById('evName').value,
+                time: localToIso(document.getElementById('evStart').value),
+                endTime: localToIso(document.getElementById('evEnd').value),
+                locationName: document.getElementById('evLoc').value,
+                color: groupData.group.color || undefined,
+                timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                groupId,
+                addGroupMembers: document.getElementById('evAddMembers').checked,
+            });
+            ev.target.reset();
+            document.getElementById('evAddMembers').checked = true;
+            const issued = r.group?.sync?.issued || 0;
+            say('eventsMsg', `Event created${issued ? `, with tickets for ${issued} ${issued === 1 ? 'person' : 'people'}` : ''}.`);
+            await refreshGroup();
+        } catch (err) { say('eventsMsg', err.message, false); }
+    });
+
+    async function loadMembers() {
+        const r = await api('GET', `/api/group/${groupId}/members`);
+        members = r.members;
+        renderMembers();
+    }
+    function renderMembers() {
+        const q = document.getElementById('memberSearch').value.trim().toLowerCase();
+        const list = members.slice().sort((a, b) => a.name.localeCompare(b.name))
+            .filter(m => !q || m.name.toLowerCase().includes(q) || (m.email || '').toLowerCase().includes(q));
+        document.getElementById('memberCount').textContent = `People (${members.length})`;
+        document.getElementById('memberRows').innerHTML = list.length ? list.map(m => `
+            <tr>
+                <td><strong>${esc(m.name)}</strong></td>
+                <td class="muted">${esc(m.email || '')}</td>
+                <td class="num">${m.attended} / ${m.possible}</td>
+                <td><div class="actions">
+                    ${m.email ? `<button type="button" class="btn-sm btn-ghost" data-resend="${esc(m.memberId)}">Email pass</button>` : ''}
+                    <button type="button" class="btn-sm btn-ghost" data-edit="${esc(m.memberId)}">Edit</button>
+                    <button type="button" class="btn-sm btn-ghost" data-remove="${esc(m.memberId)}">Remove</button>
+                </div></td>
+            </tr>`).join('') : `<tr><td colspan="4" class="muted">${members.length ? 'No matches.' : 'No one yet. Add people above or share the sign-up link.'}</td></tr>`;
+    }
+    document.getElementById('memberSearch').addEventListener('input', renderMembers);
+
+    document.getElementById('addMemberForm').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        try {
+            const r = await api('POST', `/api/group/${groupId}/members`, {
+                name: document.getElementById('mName').value,
+                email: document.getElementById('mEmail').value,
+                sendEmail: document.getElementById('mSendEmail').checked,
+            });
+            ev.target.reset();
+            say('memberMsg', `${r.member.name} added, with tickets to ${r.sync.issued} event${r.sync.issued === 1 ? '' : 's'}.${r.sync.full.length ? ` No room at: ${r.sync.full.join(', ')}.` : ''}`);
+            await loadMembers();
+            refreshGroup();
+        } catch (err) { say('memberMsg', err.message, false); }
+    });
+
+    document.getElementById('memberRows').addEventListener('click', async (ev) => {
+        const b = ev.target.closest('button');
+        if (!b) return;
+        const m = members.find(x => x.memberId === (b.dataset.resend || b.dataset.edit || b.dataset.remove));
+        if (!m) return;
+        try {
+            if (b.dataset.resend) {
+                b.disabled = true;
+                await api('POST', `/api/group/${groupId}/members/${m.memberId}/resend`);
+                say('memberMsg', `Group pass sent to ${m.email}.`);
+                b.disabled = false;
+            } else if (b.dataset.edit) {
+                const name = prompt('Name', m.name);
+                if (name === null) return;
+                const email = prompt('Email', m.email || '');
+                if (email === null) return;
+                await api('PUT', `/api/group/${groupId}/members/${m.memberId}`, { name, email });
+                await loadMembers();
+            } else if (b.dataset.remove) {
+                if (!confirm(`Remove ${m.name} from the group? Their group pass stops working and their unused tickets for upcoming events are cancelled. Their attendance at past events stays on those events' lists.`)) return;
+                await api('DELETE', `/api/group/${groupId}/members/${m.memberId}`);
+                await loadMembers();
+                refreshGroup();
+            }
+        } catch (err) { say('memberMsg', err.message, false); b.disabled = false; }
+    });
+
+    async function loadBoard() {
+        const r = await api('GET', `/api/group/${groupId}/leaderboard`);
+        document.getElementById('printDate').textContent = `As of ${new Date().toLocaleString()} · ${r.events.filter(e => e.started).length} of ${r.events.length} events held so far`;
+        document.getElementById('boardRows').innerHTML = r.rows.length ? r.rows.map(row => `
+            <tr>
+                <td class="rank">${row.rank}</td>
+                <td><strong>${esc(row.name)}</strong><div class="muted">${esc(row.email || '')}</div></td>
+                <td class="num">${row.attended}</td>
+                <td class="num">${row.possible}</td>
+                <td class="num">${row.rate === null ? '' : row.rate + '%'}</td>
+                <td class="muted">${esc(fmtStamp(row.lastCheckIn))}</td>
+            </tr>`).join('') : '<tr><td colspan="6" class="muted">No one in this group yet.</td></tr>';
+    }
+    document.getElementById('printBtn').addEventListener('click', () => window.print());
+
+    document.getElementById('settingsForm').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        try {
+            await api('PUT', `/api/group/${groupId}`, {
+                name: document.getElementById('sName').value,
+                color: document.getElementById('sColor').value,
+                description: document.getElementById('sDesc').value,
+                registrationOpen: document.getElementById('sOpen').checked,
+            });
+            say('settingsMsg', 'Saved.');
+            await refreshGroup();
+        } catch (err) { say('settingsMsg', err.message, false); }
+    });
+
+    document.addEventListener('click', async (ev) => {
+        const b = ev.target.closest('[data-copy]');
+        if (!b) return;
+        const input = document.getElementById(b.dataset.copy);
+        try { await navigator.clipboard.writeText(input.value); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); }
+        catch { input.select(); }
+    });
+
+    document.getElementById('deleteGroupBtn').addEventListener('click', async () => {
+        if (!confirm(`Delete "${groupData.group.name}"? Group passes stop working. The events and their tickets stay.`)) return;
+        try { await api('DELETE', `/api/group/${groupId}`); location.hash = ''; }
+        catch (err) { alert(err.message); }
+    });
+
+    function route() {
+        const id = location.hash.replace(/^#/, '');
+        if (id) showGroup(id); else showList();
+    }
+    window.addEventListener('hashchange', route);
+    route();
+</script>
+</body>
+</html>

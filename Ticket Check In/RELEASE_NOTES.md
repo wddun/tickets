@@ -3,6 +3,20 @@
 Newest first. The "What's New" block under each version is the App Store / TestFlight
 text, ready to paste. The "Details" list is for us.
 
+## Unreleased
+
+### What's New
+
+- Event groups. Events that belong to a group are listed together under the group's
+  name when you choose an event to scan, with their dates. Pick the event you're
+  working, then scan anyone's group pass and it checks them into that event.
+
+### Details
+
+- `Event.groupId` / `groupName` come from `GET /api/events`. Group passes need no app
+  logic: `/api/validate` resolves the pass to the member's ticket for the `eventId`
+  the app already sends, and offline snapshots key members on their pass.
+
 ## 1.12.0 (build 3), 2026-10-08
 
 ### What's New

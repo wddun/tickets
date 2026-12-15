@@ -2125,6 +2125,13 @@ app.get('/dashboard.html', (req, res, next) => {
     if (!user) return res.redirect('/login.html');
     next();
 });
+// Event groups are managed from their own page; signed-in users only, like
+// the dashboard (the API behind it checks group ownership on every call).
+app.get('/groups.html', (req, res, next) => {
+    if (!req.session.userId) return res.redirect('/login.html');
+    if (!stmt.users.byId.get(req.session.userId)) return res.redirect('/login.html');
+    next();
+});
 // A bulk-seed/delete tool for QA — real registrations, real deletes, a
 // minted API key. Admin only, not just "has a room": every other gated page
 // is for running an event, this one is for testing the app itself.
@@ -2596,7 +2603,9 @@ app.delete('/api/auth/account', async (req, res) => {
     // days later). This used to delete only tickets and events, leaving waitlists,
     // orders, giveaway winners, scans and the rest behind for good.
     const archivedEvents = [];
+    const ownedGroups = stmt.eventGroups.byUserId.all(userId).map(rowToGroup);
     const deleteAccount = db.transaction(() => {
+        for (const g of ownedGroups) deleteGroup(g);
         for (const ev of ownedEvents) {
             const archived = archiveEvent(ev.id, userId);
             if (archived) archivedEvents.push(archived);
@@ -5139,7 +5148,13 @@ app.get('/api/events', requireAuthOrScanLink, (req, res) => {
         .filter(id => !seen.has(id))
         .map(id => rowToEvent(stmt.events.byId.get(id)))
         .filter(Boolean);
-    res.json([...owned, ...shared].map(withAccess));
+    // groupName lets the scanners and the dashboard file events under their group.
+    const groupNames = new Map();
+    const nameOf = id => {
+        if (!groupNames.has(id)) groupNames.set(id, stmt.eventGroups.byId.get(id)?.name || null);
+        return groupNames.get(id);
+    };
+    res.json([...owned, ...shared].map(withAccess).map(e => (e.groupId ? { ...e, groupName: nameOf(e.groupId) } : e)));
 });
 
 // Admin-only overview: every room on the instance, grouped by who owns it,
@@ -5215,7 +5230,20 @@ app.post('/api/events', requireAuth, async (req, res) => {
     // it actually happens in, rather than the server's.
     if (isValidTimeZone(timezone)) stmt.events.setTimezone.run(timezone, newEvent.id);
     logAudit(req, { eventId: newEvent.id, action: 'event.created', details: { name: newEvent.name } });
-    res.json({ success: true, eventId: newEvent.id, event: newEvent });
+    // Created straight into a group, optionally with every member given a ticket.
+    let group = null;
+    if (req.body.groupId) {
+        const g = rowToGroup(stmt.eventGroups.byId.get(String(req.body.groupId)));
+        if (g && userCanManageGroup(req.session.userId, g)) {
+            const r = addEventToGroup(req, g, rowToEvent(stmt.events.byId.get(newEvent.id)), { addMembers: !!req.body.addGroupMembers });
+            if (typeof r !== 'string') {
+                newEvent.groupId = g.id;
+                group = { id: g.id, name: g.name, ...r };
+                refreshGroupPasses(stmt.groupMembers.byGroupId.all(g.id));
+            }
+        }
+    }
+    res.json({ success: true, eventId: newEvent.id, event: newEvent, group });
 });
 
 // Copy an event's setup into a brand-new event — the season, the tour, the
@@ -5428,6 +5456,10 @@ app.put('/api/event/:id', requireAuth, upload.single('image'), async (req, res) 
 
     if (!userHasEventCapability(req.session.userId, event.id, 'manage_event')) {
         return res.status(403).json({ error: 'Not authorized' });
+    }
+    // Groups are free only: one pass covers every event in them.
+    if (event.groupId && req.body.ticketPrice !== undefined && (parseFloat(req.body.ticketPrice) || 0) > 0) {
+        return res.status(400).json({ error: 'This event is in a group, and events in a group are free. Remove it from the group to charge for tickets.' });
     }
 
     const { name, time, endTime, color, locationName, locationAddress, lat, lng, timezone } = req.body;
@@ -6728,6 +6760,7 @@ app.post('/api/registration/:id/transfer', publicWriteLimiter, async (req, res) 
 
     const ticket = all.find(t => t.id === String(req.body?.ticketId || '')) || (all.length === 1 ? all[0] : null);
     if (!ticket) return res.status(400).json({ error: 'Choose which ticket to transfer.' });
+    if (ticket.groupMemberId) return res.status(403).json({ error: 'This ticket is part of a group pass and cannot be transferred on its own. Please contact the organizer.' });
     if (ticket.used_at) return res.status(409).json({ error: 'This ticket has already been used at the door, so it cannot be transferred.' });
     if (ticket.expiredAt) return res.status(409).json({ error: 'This ticket is no longer valid, so it cannot be transferred.' });
 
@@ -6940,6 +6973,8 @@ function eventHasEnded(event, now = Date.now()) {
 app.get('/api/my-tickets', requireAttendee, (req, res) => {
     const groups = new Map();
     for (const t of stmt.tickets.byEmail.all(req.attendeeEmail).map(rowToTicket)) {
+        // A group member's tickets are covered by their one group pass.
+        if (t.groupMemberId && stmt.groupMembers.byId.get(t.groupMemberId)) continue;
         const key = t.registrationId || t.id;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(t);
@@ -7004,7 +7039,8 @@ app.get('/api/my-tickets', requireAttendee, (req, res) => {
     });
     for (const r of registrations) r.past = isPast(r);
 
-    res.json({ email: req.attendeeEmail, walletAvailable, registrations });
+    const groupPasses = stmt.groupMembers.byEmail.all(req.attendeeEmail).map(groupPassPayload).filter(Boolean);
+    res.json({ email: req.attendeeEmail, walletAvailable, registrations, groupPasses });
 });
 
 app.post('/api/my-tickets/:registrationId/resend', requireAttendee, attendeeResendLimiter, async (req, res) => {
@@ -7584,6 +7620,8 @@ app.get('/api/my-tickets/print', async (req, res) => {
     const only = req.query.reg ? String(req.query.reg) : null;
     const byReg = new Map();
     for (const t of stmt.tickets.byEmail.all(req.attendeeEmail).map(rowToTicket)) {
+        // A group member's tickets are covered by their one group pass.
+        if (t.groupMemberId && stmt.groupMembers.byId.get(t.groupMemberId)) continue;
         const key = t.registrationId || t.id;
         if (only && key !== only) continue;
         if (!byReg.has(key)) byReg.set(key, []);
@@ -7889,8 +7927,28 @@ app.post('/api/validate', validateLimiter, async (req, res) => {
     if (!token) return res.status(400).json({ error: 'Token is required' });
 
     const cleanToken = (token.startsWith('ticket:') ? token.split(':')[1] : token).trim();
-    const ticket = rowToTicket(stmt.tickets.byToken.get(cleanToken));
+    let ticket = rowToTicket(stmt.tickets.byToken.get(cleanToken));
     setLogEvent(ticket?.eventId || req.body?.eventId);
+
+    // A group pass: one code for every event in a group. It stands for the
+    // member's ticket in whichever event this scanner is set to (issued now if
+    // they don't hold one yet), and from there it's an ordinary check-in.
+    // Authorization is checked first, against the event being scanned for,
+    // so an unauthorized caller can't make the server issue anything.
+    let groupScan = null;
+    if (!ticket && stmt.groupMembers.byToken.get(cleanToken)) {
+        const scanEventId = req.body.eventId || scannerRegistry.get(req.body.pairToken)?.eventId || null;
+        if (scanEventId && !scannerAuthorized(req, scanEventId)) {
+            log('validate', `[ERR] UNAUTHORIZED group pass scan — event: ${scanEventId}  ip: ${getIP(req)}`);
+            return res.status(401).json({ status: 'unauthorized', message: 'Sign in or use a valid scan link to check in tickets.' });
+        }
+        groupScan = resolveGroupPassScan(cleanToken, scanEventId);
+        if (groupScan.error) {
+            log('validate', `[ERR] GROUP PASS refused — member: ${groupScan.member.id}  event: ${scanEventId || '-'}  reason: ${groupScan.error}  ip: ${getIP(req)}`);
+            return res.json({ status: 'invalid', message: groupScan.error, groupPass: true });
+        }
+        ticket = groupScan.ticket;
+    }
 
     if (!ticket) {
         log('validate', `[ERR] INVALID token: ${cleanToken}  ip: ${getIP(req)}`);
@@ -7936,7 +7994,11 @@ app.post('/api/validate', validateLimiter, async (req, res) => {
         email: ticket.email, customFields: ticket.customFields ?? null,
         ticketId: ticket.id, registrationId: ticket.registrationId,
         eventId: ticket.eventId, eventName: event ? event.name : null,
+        ...(groupScan ? { groupPass: true, issuedAtDoor: !!groupScan.issuedAtDoor } : {}),
     };
+    // The member's pass moves on once they're in (to the next event they
+    // haven't attended). Deferred so it runs after this scan is written.
+    if (ticket.groupMemberId) setImmediate(() => { try { refreshGroupPasses([ticket.groupMemberId]); } catch {} });
 
     // Checked before the used_at branch below since expiry only ever applies
     // to a ticket that was never redeemed — see isTicketExpired().
@@ -8031,6 +8093,708 @@ app.post('/api/ticket-check', validateLimiter, (req, res) => {
     });
 });
 
+// ── Event groups ───────────────────────────────────────────────────────────
+// A group is a set of events (a season, a class series, a weekly meetup) that a
+// person signs up for once. Each event in it stays an ordinary event, and each
+// member holds an ordinary ticket in it with tickets.groupMemberId set, so
+// capacity, the check-in list, offline backup and the audit log all work
+// unchanged. What's new is the member's group pass: one QR code
+// (groupMembers.token) that never changes. A scanner set to any event in the
+// group resolves it to that member's ticket for that event — see
+// resolveGroupPassScan(), called from /api/validate — and the pass itself
+// (Wallet, the pass page, My Tickets) always shows the next event the person
+// hasn't been checked into yet.
+//
+// Groups are free only: a paid event can't join one, and an event in a group
+// can't be given a price. Managing a group is for its owner (and the admin);
+// adding an event also needs manage_event on that event. Scanning stays
+// authorized per event, exactly as before.
+
+const GROUP_PASS_SWEEP_MS = Number(process.env.GROUP_PASS_SWEEP_MS) || 5 * 60 * 1000;
+
+function rowToGroup(row) {
+    if (!row) return null;
+    return { ...row, registrationOpen: !!row.registrationOpen };
+}
+
+function isAdminUserId(userId) {
+    const user = userId ? rowToUser(stmt.users.byId.get(userId)) : null;
+    return !!(user && user.email === process.env.ADMIN_EMAIL);
+}
+
+function userCanManageGroup(userId, group) {
+    return !!(group && userId && (group.userId === userId || isAdminUserId(userId)));
+}
+
+// Loads the group named in the URL and checks the caller may manage it;
+// answers the request itself (and returns null) when not.
+function managedGroupOr404(req, res) {
+    const group = rowToGroup(stmt.eventGroups.byId.get(req.params.id));
+    if (!group || !userCanManageGroup(req.session.userId, group)) {
+        res.status(404).json({ error: 'Group not found' });
+        return null;
+    }
+    return group;
+}
+
+function eventStartMs(event) {
+    const t = event?.time ? Date.parse(event.time) : NaN;
+    return Number.isNaN(t) ? null : t;
+}
+
+// The group's events, soonest first; undated events go last, in creation order.
+function groupEventsSorted(groupId) {
+    return stmt.groupLinks.eventsByGroupId.all(groupId).map(rowToEvent).sort((a, b) => {
+        const ta = eventStartMs(a), tb = eventStartMs(b);
+        if (ta === null || tb === null) {
+            if (ta === null && tb === null) return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+            return ta === null ? 1 : -1;
+        }
+        return ta - tb;
+    });
+}
+
+function splitName(name) {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    return {
+        firstName: parts.length > 1 ? parts.slice(0, -1).join(' ') : (parts[0] || ''),
+        lastName: parts.length > 1 ? parts[parts.length - 1] : null,
+    };
+}
+
+function looksLikeEmail(email) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
+// Gives a member their ticket for one event in the group. Never issues a
+// second one, and respects capacity through eventSeatUsage() like every other
+// path that creates a ticket, so a group can't take a seat someone is holding.
+// Returns { ticket, created } or { full: true }.
+function issueGroupTicket(member, event) {
+    const existing = stmt.groupLinks.ticketForMember.get(event.id, member.id);
+    if (existing) return { ticket: rowToTicket(existing), created: false };
+    // Someone who registered for this event on its own before it joined the
+    // group (same email) already has a seat: link that ticket rather than
+    // issuing a second one.
+    if (member.email) {
+        const loose = stmt.groupLinks.unlinkedTicketsByEventAndEmail.get(event.id, member.email.toLowerCase());
+        if (loose) {
+            stmt.groupLinks.setTicketMember.run(member.id, loose.id);
+            ticketStatusCache.clear();
+            return { ticket: rowToTicket({ ...loose, groupMemberId: member.id }), created: false, linked: true };
+        }
+    }
+    if (event.capacity) {
+        const usage = eventSeatUsage(event.id);
+        if (usage && usage.taken >= usage.capacity) return { full: true };
+    }
+    const now = new Date().toISOString();
+    const { firstName, lastName } = splitName(member.name);
+    const t = {
+        id: nanoid(8), token: nanoid(12), eventId: event.id, registrationId: nanoid(10),
+        name: member.name, firstName, lastName, email: member.email || '', customFields: {},
+        created_at: now, used_at: null, reentry_status: null, groupMemberId: member.id,
+    };
+    stmt.groupLinks.insertTicket.run(t.id, t.eventId, t.token, t.registrationId, t.name, t.firstName, t.lastName, t.email, '{}', now, member.id);
+    ticketStatusCache.clear();
+    return { ticket: t, created: true };
+}
+
+// Issues a member their ticket in every event of the group that hasn't ended.
+function syncMemberTickets(member) {
+    const out = { issued: 0, full: [] };
+    for (const event of groupEventsSorted(member.groupId)) {
+        if (eventHasEnded(event)) continue;
+        const r = issueGroupTicket(member, event);
+        if (r.full) out.full.push(event.name);
+        else if (r.created || r.linked) out.issued++;
+    }
+    return out;
+}
+
+// Issues every member of the event's group a ticket in it. Members who don't
+// fit under capacity are counted, not refused: they can still be admitted at
+// the door if a seat frees up (see resolveGroupPassScan()).
+function syncEventMembers(event) {
+    const out = { issued: 0, alreadyHad: 0, full: 0 };
+    if (!event.groupId) return out;
+    for (const member of stmt.groupMembers.byGroupId.all(event.groupId)) {
+        const r = issueGroupTicket(member, event);
+        if (r.full) out.full++;
+        else if (r.created || r.linked) out.issued++;
+        else out.alreadyHad++;
+    }
+    return out;
+}
+
+// Creates a member and issues their tickets. Returns { member, existing } —
+// an address already in the group gets its existing membership back.
+function createGroupMember(group, { name, email, source }) {
+    const cleanEmail = String(email || '').trim();
+    const existing = cleanEmail ? stmt.groupMembers.byGroupAndEmail.get(group.id, cleanEmail.toLowerCase()) : null;
+    if (existing) return { member: existing, existing: true, sync: syncMemberTickets(existing) };
+    const now = new Date().toISOString();
+    const cleanName = String(name || '').trim().slice(0, 200);
+    const { firstName, lastName } = splitName(cleanName);
+    const member = {
+        id: nanoid(10), groupId: group.id, token: nanoid(16), name: cleanName, firstName, lastName,
+        email: cleanEmail, source: source || 'manual', passKey: null, createdAt: now, updatedAt: now,
+    };
+    stmt.groupMembers.insert.run(member.id, member.groupId, member.token, member.name, member.firstName, member.lastName, member.email, member.source, null, now, now);
+    return { member, existing: false, sync: syncMemberTickets(member) };
+}
+
+// Where a member's pass stands right now: the group's events, the member's
+// ticket in each, and the event the pass should show. That is the soonest
+// event that hasn't ended and that they haven't already been checked into
+// (re-entry events stay current while they last); once nothing is left it's
+// the most recent event, shown as checked in or not.
+function groupPassState(member, now = Date.now()) {
+    const events = groupEventsSorted(member.groupId);
+    const tickets = new Map(stmt.groupLinks.ticketsForMember.all(member.id).map(rowToTicket).map(t => [t.eventId, t]));
+    const upcoming = events.filter(e => !eventHasEnded(e, now));
+    const done = e => { const t = tickets.get(e.id); return !!(t && t.used_at && !e.allowReentry); };
+    const past = events.filter(e => eventHasEnded(e, now));
+    const target = upcoming.find(e => !done(e)) || upcoming[0] || past[past.length - 1] || null;
+    return { events, tickets, upcoming, target, targetTicket: target ? tickets.get(target.id) || null : null, finished: !upcoming.length };
+}
+
+// What the Wallet pass shows, as a short key: when it changes, the pass is
+// re-served and Wallet is pushed.
+function groupPassKey(member, group, state) {
+    const e = state.target;
+    const t = state.targetTicket;
+    return crypto.createHash('sha256').update(JSON.stringify({
+        v: PASS_TEMPLATE_VERSION, g: group?.name, n: member.name,
+        e: e ? [e.id, e.name, e.time, e.endTime, e.color, e.imageUrl, JSON.stringify(e.location), e.allowReentry] : null,
+        t: t ? [t.used_at, t.reentry_status] : null,
+        u: state.upcoming.map(x => [x.id, x.name, x.time]),
+    })).digest('hex').slice(0, 24);
+}
+
+// Recomputes members' passes and pushes Wallet for any whose content moved
+// on (checked in, the event ended, the next event was edited).
+function refreshGroupPasses(members) {
+    const changed = [];
+    const groups = new Map();
+    for (const m of members) {
+        const member = typeof m === 'string' ? stmt.groupMembers.byId.get(m) : m;
+        if (!member) continue;
+        if (!groups.has(member.groupId)) groups.set(member.groupId, stmt.eventGroups.byId.get(member.groupId));
+        const key = groupPassKey(member, groups.get(member.groupId), groupPassState(member));
+        if (key !== member.passKey) {
+            stmt.groupMembers.setPassKey.run(key, new Date().toISOString(), member.id);
+            changed.push(member.token);
+        }
+    }
+    if (changed.length) pushWalletUpdate(changed).catch(() => { });
+    return changed.length;
+}
+
+setInterval(() => {
+    try { refreshGroupPasses(stmt.groupMembers.withWalletDevices.all()); }
+    catch (err) { log('group-pass', `[ERR] Pass sweep failed: ${err.message}`); }
+}, GROUP_PASS_SWEEP_MS);
+
+// A scanned token that isn't a ticket may be a group pass. Resolves it to the
+// member's ticket for the event the scanner is set to, issuing one on the spot
+// (capacity permitting) when they don't hold one yet. The caller must already
+// have checked the scanner is authorized for `eventId`. Returns null when the
+// token isn't a group pass at all.
+function resolveGroupPassScan(token, eventId, { issue = true } = {}) {
+    const member = stmt.groupMembers.byToken.get(token);
+    if (!member) return null;
+    if (!eventId) return { member, error: 'This is a group pass. Choose which event you are scanning for, then scan again.' };
+    const event = rowToEvent(stmt.events.byId.get(eventId));
+    if (!event || event.groupId !== member.groupId) return { member, error: 'This group pass is not valid for this event' };
+    const existing = stmt.groupLinks.ticketForMember.get(event.id, member.id);
+    if (existing) return { member, event, ticket: rowToTicket(existing) };
+    if (!issue) return { member, event, error: 'Not registered for this event' };
+    const r = issueGroupTicket(member, event);
+    if (r.full) return { member, event, error: `${event.name} is full` };
+    if (r.created) log('group-pass', `[ticket] Issued at the door — member: ${member.id}  event: ${event.name} (${event.id})`);
+    return { member, event, ticket: r.ticket, issuedAtDoor: !!r.created };
+}
+
+function groupPassUrl(member) {
+    return `${BASE_URL}/g/${member.token}`;
+}
+
+async function sendGroupPassEmail(member, group) {
+    if (!member.email) return false;
+    const state = groupPassState(member);
+    const accent = eventAccentHexFor({ color: group.color });
+    const qrBuffer = await QRCode.toBuffer(`ticket:${member.token}`);
+    const qrCid = `group-qr-${member.token}@tickets.willstechsupport.com`;
+    const attachments = [{ cid: qrCid, content: qrBuffer, contentType: 'image/png', filename: 'group-pass-qr.png' }];
+    const walletOn = !checkPassPrereqs() && state.events.length > 0;
+    let walletHtml = '';
+    if (walletOn) {
+        const badgeCid = 'wallet-badge@tickets.willstechsupport.com';
+        attachments.push({ cid: badgeCid, content: getWalletBadgeBuffer(), contentType: 'image/png', filename: 'add-to-apple-wallet.png' });
+        walletHtml = `<p style="margin:16px 0 0;"><a href="${BASE_URL}/api/pass/${member.token}.pkpass" style="display:inline-block;text-decoration:none;"><img src="cid:${badgeCid}" alt="Add to Apple Wallet" width="141" height="44" style="display:block;width:141px;height:44px;margin:0 auto;"></a></p>`;
+    }
+    const eventRows = state.upcoming.map(e => {
+        const when = formatEventDateRange(e);
+        const where = eventLocationLine(e);
+        return `<tr><td style="padding:8px 0;border-top:1px solid #f1f5f9;font-size:14px;color:#111;">
+            <strong>${escEmailText(e.name)}</strong>
+            ${when ? `<br><span style="color:#6b7280;font-size:13px;">${when}</span>` : ''}
+            ${where ? `<br><span style="color:#6b7280;font-size:13px;">${escEmailText(where)}</span>` : ''}
+        </td></tr>`;
+    }).join('');
+    const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px;background:#fff;border-radius:14px;overflow:hidden;">
+  <tr><td style="background:${accent};padding:20px 24px;color:${contrastTextColor(accent)};">
+    <p style="margin:0;font-size:12px;font-weight:700;letter-spacing:1px;text-transform:uppercase;opacity:.85;">Group pass</p>
+    <p style="margin:4px 0 0;font-size:22px;font-weight:700;">${escEmailText(group.name)}</p>
+  </td></tr>
+  <tr><td style="padding:24px;">
+    <p style="margin:0 0 12px;font-size:15px;color:#111;">Hi ${escEmailText(member.firstName || member.name || 'there')},</p>
+    <p style="margin:0 0 20px;font-size:15px;color:#374151;line-height:1.5;">This one code gets you into every event in <strong>${escEmailText(group.name)}</strong>. Show it at the door each time; it always stays the same.</p>
+    <div style="text-align:center;border:1px solid #e5e7eb;border-radius:12px;padding:20px;">
+      <p style="margin:0 0 12px;font-size:15px;font-weight:600;color:#111;">${escEmailText(member.name)}</p>
+      <img src="cid:${qrCid}" alt="Group pass QR code" width="200" height="200" style="width:200px;height:200px;display:block;margin:0 auto;">
+      ${walletHtml}
+      <p style="margin:16px 0 0;font-size:14px;"><a href="${groupPassUrl(member)}" style="color:${accent};font-weight:600;">Open your pass and schedule</a></p>
+    </div>
+    ${eventRows ? `<p style="margin:24px 0 4px;font-size:13px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;">Upcoming events</p>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${eventRows}</table>` : ''}
+  </td></tr>
+</table>
+</td></tr></table></body></html>`;
+    await sendEmail({
+        to: member.email,
+        fromName: `Tickets - ${group.name}`,
+        replyTo: REPLY_TO_EMAIL,
+        subject: `Your group pass for ${group.name}`,
+        html,
+        attachments,
+    });
+    return true;
+}
+
+function sendGroupPassEmailQuietly(member, group) {
+    if (!process.env.SES_FROM || !process.env.AWS_ACCESS_KEY_ID) return;
+    sendGroupPassEmail(member, group).catch(err => {
+        log('group-pass', `[ERR] Pass email failed — member: ${member.id}  err: ${err.message}`);
+    });
+}
+
+function publicGroupEvent(e) {
+    return {
+        id: e.id, name: e.name, time: e.time || null, endTime: e.endTime || null,
+        location: eventLocationLine(e) || null, color: eventAccentHexFor(e),
+        timezone: eventTimeZone(e), ended: eventHasEnded(e),
+    };
+}
+
+// Per-member attendance across the group's events, best attenders first. An
+// event "counts" toward the possible total once it has started.
+function groupLeaderboard(group) {
+    const events = groupEventsSorted(group.id);
+    const now = Date.now();
+    const started = new Set(events.filter(e => { const s = eventStartMs(e); return eventHasEnded(e, now) || (s !== null && s <= now); }).map(e => e.id));
+    const eventIds = new Set(events.map(e => e.id));
+    const byMember = new Map();
+    for (const t of stmt.groupLinks.ticketsForGroup.all(group.id)) {
+        if (!eventIds.has(t.eventId)) continue;
+        if (!byMember.has(t.groupMemberId)) byMember.set(t.groupMemberId, new Map());
+        byMember.get(t.groupMemberId).set(t.eventId, t);
+    }
+    const rows = stmt.groupMembers.byGroupId.all(group.id).map(m => {
+        const mine = byMember.get(m.id) || new Map();
+        const attendedIds = events.filter(e => mine.get(e.id)?.used_at).map(e => e.id);
+        const lastAt = attendedIds.map(id => mine.get(id).used_at).sort().pop() || null;
+        return {
+            memberId: m.id, name: m.name, email: m.email, joinedAt: m.createdAt,
+            attended: attendedIds.length,
+            registered: mine.size,
+            possible: started.size,
+            rate: started.size ? Math.round((attendedIds.length / started.size) * 100) : null,
+            lastCheckIn: lastAt,
+            attendedEventIds: attendedIds,
+        };
+    });
+    rows.sort((a, b) => b.attended - a.attended || String(a.name || '').localeCompare(String(b.name || '')));
+    // Competition ranking: equal attendance shares a rank.
+    let rank = 0, prev = null;
+    rows.forEach((r, i) => { if (r.attended !== prev) { rank = i + 1; prev = r.attended; } r.rank = rank; });
+    return { events: events.map(e => ({ ...publicGroupEvent(e), started: started.has(e.id) })), rows };
+}
+
+function groupSummary(group) {
+    const events = groupEventsSorted(group.id);
+    const next = events.find(e => !eventHasEnded(e)) || null;
+    return {
+        id: group.id, name: group.name, description: group.description || '', color: group.color || null,
+        registrationOpen: group.registrationOpen, createdAt: group.createdAt,
+        eventCount: events.length, memberCount: stmt.groupMembers.countByGroupId.get(group.id)?.cnt ?? 0,
+        nextEvent: next ? publicGroupEvent(next) : null,
+    };
+}
+
+// Puts an event into a group. Returns an error string, or null.
+function addEventToGroup(req, group, event, { addMembers = false, importAttendees = false } = {}) {
+    if (!userHasEventCapability(req.session.userId, event.id, 'manage_event')) return 'You need permission to manage that event to add it to a group';
+    if (event.groupId && event.groupId !== group.id) return 'That event is already in another group';
+    if (event.ticketPrice > 0) return 'Paid events cannot be in a group yet. Groups are for free events.';
+    stmt.groupLinks.setEventGroup.run(group.id, event.id);
+    event.groupId = group.id;
+    let imported = 0;
+    if (importAttendees) {
+        for (const t of stmt.groupLinks.unlinkedTicketsByEvent.all(event.id)) {
+            if (!looksLikeEmail(t.email)) continue;
+            // Links this ticket to the new member (or an existing one with
+            // the same address) and issues their other events.
+            const { existing } = createGroupMember(group, { name: t.name, email: t.email, source: 'import' });
+            if (!existing) imported++;
+        }
+    }
+    const sync = addMembers ? syncEventMembers(event) : { issued: 0, alreadyHad: 0, full: 0 };
+    // Link tickets of existing members who registered for this event on their own.
+    if (!addMembers) {
+        for (const m of stmt.groupMembers.byGroupId.all(group.id)) {
+            if (!m.email || stmt.groupLinks.ticketForMember.get(event.id, m.id)) continue;
+            const loose = stmt.groupLinks.unlinkedTicketsByEventAndEmail.get(event.id, m.email.toLowerCase());
+            if (loose) stmt.groupLinks.setTicketMember.run(m.id, loose.id);
+        }
+    }
+    logAudit(req, { eventId: event.id, action: 'group.eventAdded', details: { groupId: group.id, groupName: group.name, ...sync, imported } });
+    return { sync, imported };
+}
+
+// ── Organiser routes ──
+
+app.get('/api/groups', requireAuth, (req, res) => {
+    res.json(stmt.eventGroups.byUserId.all(req.session.userId).map(rowToGroup).map(groupSummary));
+});
+
+app.post('/api/groups', requireAuth, (req, res) => {
+    const name = String(req.body.name || '').trim().slice(0, 120);
+    if (!name) return res.status(400).json({ error: 'Group name is required' });
+    const now = new Date().toISOString();
+    const id = nanoid(10);
+    stmt.eventGroups.insert.run(id, req.session.userId, name, String(req.body.description || '').trim().slice(0, 1000) || null,
+        req.body.color || null, req.body.registrationOpen === false ? 0 : 1, now, now);
+    logAudit(req, { action: 'group.created', details: { groupId: id, name } });
+    res.json({ success: true, group: groupSummary(rowToGroup(stmt.eventGroups.byId.get(id))) });
+});
+
+app.get('/api/group/:id', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const events = groupEventsSorted(group.id).map(e => {
+        const tickets = stmt.tickets.byEventId.all(e.id);
+        return {
+            ...publicGroupEvent(e), capacity: e.capacity || null,
+            ticketCount: tickets.length,
+            checkedIn: tickets.filter(t => t.used_at).length,
+            memberTickets: tickets.filter(t => t.groupMemberId).length,
+            canManage: userHasEventCapability(req.session.userId, e.id, 'manage_event'),
+        };
+    });
+    res.json({ group: groupSummary(group), events, registrationUrl: `${BASE_URL}/group-register.html?g=${group.id}`, scannerUrl: `${BASE_URL}/scanner.html?group=${group.id}` });
+});
+
+app.put('/api/group/:id', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const name = req.body.name !== undefined ? String(req.body.name).trim().slice(0, 120) : group.name;
+    if (!name) return res.status(400).json({ error: 'Group name is required' });
+    const description = req.body.description !== undefined ? (String(req.body.description).trim().slice(0, 1000) || null) : group.description;
+    const color = req.body.color !== undefined ? (req.body.color || null) : group.color;
+    const open = req.body.registrationOpen !== undefined ? !!req.body.registrationOpen : group.registrationOpen;
+    stmt.eventGroups.update.run(name, description, color, open ? 1 : 0, new Date().toISOString(), group.id);
+    logAudit(req, { action: 'group.updated', details: { groupId: group.id, name } });
+    res.json({ success: true, group: groupSummary(rowToGroup(stmt.eventGroups.byId.get(group.id))) });
+});
+
+// Deleting a group removes the group and its members' passes. The events and
+// every ticket in them stay exactly as they are: they're ordinary events again.
+function deleteGroup(group) {
+    const members = stmt.groupMembers.byGroupId.all(group.id);
+    db.transaction(() => {
+        for (const m of members) stmt.groupLinks.unlinkMemberTickets.run(m.id);
+        stmt.groupMembers.deleteByGroupId.run(group.id);
+        stmt.groupLinks.clearGroupFromEvents.run(group.id);
+        stmt.eventGroups.deleteById.run(group.id);
+    })();
+    voidGroupPasses(members, group);
+}
+
+function voidGroupPasses(members, group) {
+    if (!members.length) return;
+    voidWalletTickets(members.map(m => ({ token: m.token, id: m.id, name: m.name, eventId: `group:${group.id}` })),
+        { name: group.name, color: group.color });
+}
+
+app.delete('/api/group/:id', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    deleteGroup(group);
+    logAudit(req, { action: 'group.deleted', details: { groupId: group.id, name: group.name } });
+    res.json({ success: true });
+});
+
+app.post('/api/group/:id/events', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const event = rowToEvent(stmt.events.byId.get(req.body.eventId));
+    if (!event) return res.status(404).json({ error: 'Event not found' });
+    const r = addEventToGroup(req, group, event, { addMembers: !!req.body.addMembers, importAttendees: !!req.body.importAttendees });
+    if (typeof r === 'string') return res.status(event.groupId && event.groupId !== group.id ? 409 : 400).json({ error: r });
+    refreshGroupPasses(stmt.groupMembers.byGroupId.all(group.id));
+    res.json({ success: true, ...r });
+});
+
+app.post('/api/group/:id/events/:eventId/add-members', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const event = rowToEvent(stmt.events.byId.get(req.params.eventId));
+    if (!event || event.groupId !== group.id) return res.status(404).json({ error: 'Event not found in this group' });
+    if (!userHasEventCapability(req.session.userId, event.id, 'manage_tickets')) return res.status(403).json({ error: 'Not authorized to issue tickets for that event' });
+    const sync = syncEventMembers(event);
+    logAudit(req, { eventId: event.id, action: 'group.membersAdded', details: { groupId: group.id, ...sync } });
+    refreshGroupPasses(stmt.groupMembers.byGroupId.all(group.id));
+    res.json({ success: true, sync });
+});
+
+app.delete('/api/group/:id/events/:eventId', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const event = rowToEvent(stmt.events.byId.get(req.params.eventId));
+    if (!event || event.groupId !== group.id) return res.status(404).json({ error: 'Event not found in this group' });
+    // Tickets keep their groupMemberId, so putting the event back reconnects
+    // them; while it's out, group passes simply don't scan there.
+    stmt.groupLinks.setEventGroup.run(null, event.id);
+    logAudit(req, { eventId: event.id, action: 'group.eventRemoved', details: { groupId: group.id, groupName: group.name } });
+    refreshGroupPasses(stmt.groupMembers.byGroupId.all(group.id));
+    res.json({ success: true });
+});
+
+app.get('/api/group/:id/members', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const board = groupLeaderboard(group);
+    res.json({ members: board.rows, events: board.events });
+});
+
+app.post('/api/group/:id/members', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const name = String(req.body.name || '').trim();
+    const email = String(req.body.email || '').trim();
+    if (!name) return res.status(400).json({ error: 'Name is required' });
+    if (email && !looksLikeEmail(email)) return res.status(400).json({ error: 'That email address does not look right' });
+    const { member, existing, sync } = createGroupMember(group, { name, email, source: 'manual' });
+    if (existing) return res.status(409).json({ error: 'Someone with that email is already in this group', memberId: member.id });
+    logAudit(req, { action: 'group.memberAdded', details: { groupId: group.id, memberId: member.id, name, issued: sync.issued } });
+    refreshGroupPasses([member.id]);
+    if (email && req.body.sendEmail !== false) sendGroupPassEmailQuietly(stmt.groupMembers.byId.get(member.id), group);
+    res.json({ success: true, member: { id: member.id, name: member.name, email: member.email }, sync });
+});
+
+app.put('/api/group/:id/members/:memberId', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const member = stmt.groupMembers.byId.get(req.params.memberId);
+    if (!member || member.groupId !== group.id) return res.status(404).json({ error: 'Member not found' });
+    const name = req.body.name !== undefined ? String(req.body.name).trim().slice(0, 200) : member.name;
+    const email = req.body.email !== undefined ? String(req.body.email).trim() : member.email;
+    if (!name) return res.status(400).json({ error: 'Name is required' });
+    if (email && !looksLikeEmail(email)) return res.status(400).json({ error: 'That email address does not look right' });
+    const clash = email ? stmt.groupMembers.byGroupAndEmail.get(group.id, email.toLowerCase()) : null;
+    if (clash && clash.id !== member.id) return res.status(409).json({ error: 'Someone with that email is already in this group' });
+    const { firstName, lastName } = splitName(name);
+    const now = new Date().toISOString();
+    db.transaction(() => {
+        stmt.groupMembers.updateInfo.run(name, firstName, lastName, email, now, member.id);
+        stmt.groupLinks.updateTicketHolder.run(name, firstName, lastName, email, now, member.id);
+    })();
+    ticketStatusCache.clear();
+    logAudit(req, { action: 'group.memberUpdated', details: { groupId: group.id, memberId: member.id } });
+    refreshGroupPasses([member.id]);
+    res.json({ success: true });
+});
+
+// Removing a member takes back their unused tickets for events still to come
+// (so the seats free up) and keeps the rest, unlinked, as the record of what
+// they attended. Their pass stops scanning at once.
+app.delete('/api/group/:id/members/:memberId', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const member = stmt.groupMembers.byId.get(req.params.memberId);
+    if (!member || member.groupId !== group.id) return res.status(404).json({ error: 'Member not found' });
+    const removed = [];
+    db.transaction(() => {
+        for (const t of stmt.groupLinks.ticketsForMember.all(member.id).map(rowToTicket)) {
+            const event = rowToEvent(stmt.events.byId.get(t.eventId));
+            if (event && !t.used_at && !eventHasEnded(event)) {
+                stmt.tickets.deleteById.run(t.id);
+                removed.push({ t, event });
+            }
+        }
+        stmt.groupLinks.unlinkMemberTickets.run(member.id);
+        stmt.groupMembers.deleteById.run(member.id);
+    })();
+    ticketStatusCache.clear();
+    voidGroupPasses([member], group);
+    logAudit(req, { action: 'group.memberRemoved', details: { groupId: group.id, memberId: member.id, name: member.name, ticketsRemoved: removed.length } });
+    res.json({ success: true, ticketsRemoved: removed.length });
+});
+
+app.post('/api/group/:id/members/:memberId/resend', requireAuth, async (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const member = stmt.groupMembers.byId.get(req.params.memberId);
+    if (!member || member.groupId !== group.id) return res.status(404).json({ error: 'Member not found' });
+    if (!member.email) return res.status(400).json({ error: 'This member has no email address' });
+    try {
+        await sendGroupPassEmail(member, group);
+        logAudit(req, { action: 'group.passResent', details: { groupId: group.id, memberId: member.id } });
+        res.json({ success: true });
+    } catch (err) {
+        log('group-pass', `[ERR] Resend failed — member: ${member.id}  err: ${err.message}`);
+        res.status(500).json({ error: 'Could not send the email' });
+    }
+});
+
+app.get('/api/group/:id/leaderboard', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    res.json({ group: groupSummary(group), ...groupLeaderboard(group) });
+});
+
+app.get('/api/group/:id/leaderboard.csv', requireAuth, (req, res) => {
+    const group = managedGroupOr404(req, res);
+    if (!group) return;
+    const { events, rows } = groupLeaderboard(group);
+    const esc = v => {
+        let s = String(v ?? '');
+        // Keep a spreadsheet from reading a name as a formula.
+        if (/^[=+\-@]/.test(s)) s = `'${s}`;
+        return `"${s.replace(/"/g, '""')}"`;
+    };
+    const header = ['Rank', 'Name', 'Email', 'Events attended', 'Events so far', 'Attendance %', 'Last check-in', ...events.map(e => e.name)];
+    const lines = [header.map(esc).join(',')];
+    const tz = events[0]?.timezone;
+    for (const r of rows) {
+        const attended = new Set(r.attendedEventIds);
+        lines.push([
+            r.rank, r.name, r.email, r.attended, r.possible, r.rate === null ? '' : r.rate,
+            r.lastCheckIn ? new Date(r.lastCheckIn).toLocaleString('en-US', tz ? { timeZone: tz } : undefined) : '',
+            ...events.map(e => attended.has(e.id) ? 'Yes' : ''),
+        ].map(esc).join(','));
+    }
+    const safeName = (group.name || 'group').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'group';
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}-attendance.csv"`);
+    res.send(lines.join('\r\n'));
+});
+
+// ── Public routes ──
+
+app.get('/api/group/:id/public', (req, res) => {
+    const group = rowToGroup(stmt.eventGroups.byId.get(req.params.id));
+    if (!group) return res.status(404).json({ error: 'Group not found' });
+    const events = groupEventsSorted(group.id).filter(e => !eventHasEnded(e)).map(publicGroupEvent);
+    res.json({ id: group.id, name: group.name, description: group.description || '', color: group.color || null, registrationOpen: group.registrationOpen, events });
+});
+
+app.post('/api/group/:id/register', publicWriteLimiter, async (req, res) => {
+    const group = rowToGroup(stmt.eventGroups.byId.get(req.params.id));
+    if (!group) return res.status(404).json({ error: 'Group not found' });
+    if (!group.registrationOpen) return res.status(403).json({ error: 'Sign-up is closed for this group' });
+    const name = String(req.body.name || '').trim();
+    const email = String(req.body.email || '').trim();
+    if (!name || !email) return res.status(400).json({ error: 'Name and email are required' });
+    if (!looksLikeEmail(email)) return res.status(400).json({ error: 'Please enter a valid email address' });
+    const { member, existing, sync } = createGroupMember(group, { name, email, source: 'public' });
+    if (existing) {
+        // Never hand the pass to whoever typed the address: send it to the
+        // address instead, which is where it already went the first time.
+        sendGroupPassEmailQuietly(member, group);
+        return res.json({ success: true, alreadyRegistered: true });
+    }
+    logAudit(req, { action: 'group.registered', details: { groupId: group.id, memberId: member.id, issued: sync.issued } });
+    refreshGroupPasses([member.id]);
+    sendGroupPassEmailQuietly(stmt.groupMembers.byId.get(member.id), group);
+    res.json({ success: true, token: member.token, passUrl: `/g/${member.token}`, full: sync.full });
+});
+
+app.get('/g/:token', (req, res) => {
+    res.redirect(302, `/group-pass.html?t=${encodeURIComponent(req.params.token)}`);
+});
+
+// The pass page's data. The token is the pass itself (the same bearer
+// credential that's in the QR), so returning it grants nothing new.
+function groupPassPayload(member) {
+    const group = rowToGroup(stmt.eventGroups.byId.get(member.groupId));
+    if (!group) return null;
+    const state = groupPassState(member);
+    return {
+        token: member.token,
+        name: member.name,
+        group: { id: group.id, name: group.name, description: group.description || '', color: group.color || null },
+        walletAvailable: !checkPassPrereqs() && state.events.length > 0,
+        current: state.target ? {
+            ...publicGroupEvent(state.target),
+            checkedIn: !!state.targetTicket?.used_at,
+        } : null,
+        finished: state.finished,
+        events: state.events.map(e => ({
+            ...publicGroupEvent(e),
+            attended: !!state.tickets.get(e.id)?.used_at,
+            hasTicket: state.tickets.has(e.id),
+        })),
+        attendedCount: state.events.filter(e => state.tickets.get(e.id)?.used_at).length,
+    };
+}
+
+app.get('/api/group-pass/:token', (req, res) => {
+    const member = stmt.groupMembers.byToken.get(String(req.params.token || ''));
+    const payload = member && groupPassPayload(member);
+    if (!payload) return res.status(404).json({ error: 'Pass not found' });
+    res.json(payload);
+});
+
+// Builds the Wallet pass for a member: the ordinary ticket pass, drawn for the
+// event the pass currently points at, but carrying the member's own serial,
+// auth token and QR. It's never voided and doesn't expire before the group's
+// last event, so it carries on to the next event rather than dying after one.
+async function generateGroupPassBuffer(member) {
+    const group = rowToGroup(stmt.eventGroups.byId.get(member.groupId));
+    const state = groupPassState(member);
+    if (!group || !state.target) return null;
+    const t = state.targetTicket;
+    const ticketLike = {
+        id: member.id, token: member.token, name: member.name, customFields: {},
+        used_at: t?.used_at || null, reentry_status: t?.reentry_status || null, expiredAt: null,
+    };
+    let expiresAt = null;
+    const ends = state.events.map(e => {
+        const end = e.endTime ? Date.parse(e.endTime) : eventStartMs(e);
+        return Number.isFinite(end) ? end : null;
+    });
+    if (state.upcoming.some(e => eventStartMs(e) === null)) expiresAt = new Date(Date.now() + 365 * 86400000);
+    else if (ends.some(x => x !== null)) expiresAt = new Date(Math.max(...ends.filter(x => x !== null)) + 24 * 3600000);
+    const later = state.upcoming.filter(e => e.id !== state.target.id);
+    return generatePassBuffer(ticketLike, state.target, {
+        group: true,
+        serialNumber: member.token,
+        authToken: member.id + member.token,
+        expiresAt,
+        groupName: group.name,
+        policy: `This group pass gets you into each event in ${group.name}. It always shows your next event and its code never changes.`,
+        extraBackFields: [{ key: 'group_name', label: 'GROUP', value: group.name }, ...(later.length ? [{
+            key: 'group_upcoming', label: 'ALSO COMING UP',
+            value: later.slice(0, 10).map(e => `${e.name}${formatEventDateRange(e) ? ` - ${String(formatEventDateRange(e)).replace(/&ndash;/g, '-')}` : ''}`).join('\n'),
+        }] : [])],
+    });
+}
+
 // ── Offline backup ─────────────────────────────────────────────────────────
 // A scanner with offlineBackupEnabled on keeps this snapshot locally and
 // answers from it when /api/validate doesn't come back in time. Tokens are
@@ -8051,8 +8815,11 @@ app.post('/api/event/:id/offline-snapshot', validateLimiter, (req, res) => {
         return res.status(401).json({ error: 'Sign in or use a valid scan link to download the offline copy.' });
     }
     if (!event.offlineBackupEnabled) return res.status(403).json({ error: 'Offline backup is not enabled for this event', offlineBackupEnabled: false });
+    // A group member scans with their group pass, not this event's ticket
+    // token (which they were never sent), so their entry is keyed on that.
+    const passTokens = new Map(event.groupId ? stmt.groupMembers.byGroupId.all(event.groupId).map(m => [m.id, m.token]) : []);
     const tickets = stmt.tickets.byEventId.all(event.id).map(rowToTicket).map(t => ({
-        h: offlineTokenHash(t.token),
+        h: offlineTokenHash(passTokens.get(t.groupMemberId) || t.token),
         id: t.id,
         registrationId: t.registrationId,
         name: t.name,
@@ -8104,7 +8871,10 @@ app.post('/api/event/:id/offline-sync', validateLimiter, (req, res) => {
         const id = String(scan?.id || '');
         const raw = String(scan?.token || '');
         const cleanToken = (raw.startsWith('ticket:') ? raw.split(':')[1] : raw).trim();
-        const ticket = cleanToken ? rowToTicket(stmt.tickets.byToken.get(cleanToken)) : null;
+        let ticket = cleanToken ? rowToTicket(stmt.tickets.byToken.get(cleanToken)) : null;
+        // A group pass scanned offline: the member's ticket for this event, if
+        // they held one (the offline copy only ever knew those).
+        if (!ticket && cleanToken) ticket = resolveGroupPassScan(cleanToken, event.id, { issue: false })?.ticket || null;
         // A device clock can be wrong; never stamp the future, and don't
         // trust anything older than a week.
         const t = Date.parse(scan?.scannedAt);
@@ -8147,6 +8917,8 @@ app.post('/api/event/:id/offline-sync', validateLimiter, (req, res) => {
         const all = stmt.tickets.byEventId.all(event.id);
         for (const { ticket, status } of applied) recordScan(pairToken, event, status, ticket, all);
         pushWalletIfChanged(applied.map(a => a.ticket), event).catch(() => { });
+        const memberIds = applied.map(a => a.ticket.groupMemberId).filter(Boolean);
+        if (memberIds.length) refreshGroupPasses(memberIds);
     }
     if (scans.length) {
         log('offline-sync', `[OK] event: ${event.name}  pair: ${pairToken || '-'}  ${JSON.stringify(counts)}  ip: ${getIP(req)}`);
@@ -8494,7 +9266,9 @@ async function getBlackLogoBuffers() {
 }
 
 // Shared helper — builds and returns a .pkpass Buffer for a ticket+event
-async function generatePassBuffer(ticket, event) {
+// `opts` is for a group pass (see generateGroupPassBuffer()): its own serial,
+// auth token, expiry and back-of-pass wording, drawn for one event at a time.
+async function generatePassBuffer(ticket, event, opts = {}) {
     const certPath = path.resolve(__dirname, 'certs');
     const wwdrFile = path.join(certPath, 'wwdr.pem');
     const signerCertFile = path.join(certPath, 'signer.pem');
@@ -8503,13 +9277,13 @@ async function generatePassBuffer(ticket, event) {
 
     const isInsideReentry = event.allowReentry && ticket.reentry_status === 'inside';
     const isCheckedIn = !event.allowReentry && !!ticket.used_at;
-    const isExpired = isTicketExpired(ticket);
+    const isExpired = !opts.group && isTicketExpired(ticket);
     const showCheckedInStyle = isCheckedIn || isInsideReentry;
 
     const passBackgroundColor = (showCheckedInStyle || isExpired) ? "rgb(90, 90, 90)" : (event.color || "rgb(99, 102, 241)");
     const passTextColor = contrastTextColor(passBackgroundColor) === '#000000' ? "rgb(0, 0, 0)" : "rgb(255, 255, 255)";
     const passOverride = {
-        serialNumber: ticket.token,
+        serialNumber: opts.serialNumber || ticket.token,
         passTypeIdentifier: process.env.PASS_TYPE_ID,
         teamIdentifier: process.env.TEAM_ID,
         description: event.name,
@@ -8537,7 +9311,7 @@ async function generatePassBuffer(ticket, event) {
     // Enable push updates if APNs is configured (authenticationToken must be ≥16 chars)
     if (process.env.APNS_KEY_ID && process.env.APNS_KEY_PATH) {
         passOverride.webServiceURL = `${BASE_URL}/api/wallet/`;
-        passOverride.authenticationToken = ticket.id + ticket.token; // 8+12=20 chars
+        passOverride.authenticationToken = opts.authToken || (ticket.id + ticket.token); // 8+12=20 chars
     }
 
     const pass = await PKPass.from({
@@ -8678,17 +9452,22 @@ async function generatePassBuffer(ticket, event) {
         });
     }
 
+    for (const f of opts.extraBackFields || []) pass.backFields.push(f);
+
     pass.backFields.push({
         key: 'ticket_id',
-        label: 'TICKET ID',
+        label: opts.group ? 'PASS ID' : 'TICKET ID',
         value: ticket.token
     });
 
     pass.backFields.push({
         key: 'terms',
         label: 'ENTRY POLICY',
-        value: 'This ticket is valid for one-time entry only. Once scanned at the door it cannot be used again.'
+        value: opts.policy || 'This ticket is valid for one-time entry only. Once scanned at the door it cannot be used again.'
     });
+
+    // A group pass lives until the group's last event, not just this one.
+    if (opts.expiresAt) pass.setExpirationDate(opts.expiresAt);
 
     if (event.imageUrl) {
         const imagePath = path.resolve(__dirname, 'public', event.imageUrl.replace(/^\/+/, ''));
@@ -8730,6 +9509,25 @@ app.get(['/api/pass/:token', '/api/pass/:token.pkpass'], async (req, res) => {
     const rawToken = req.params.token;
     const token = rawToken.endsWith('.pkpass') ? rawToken.slice(0, -7) : rawToken;
     const ticket = rowToTicket(stmt.tickets.byToken.get(token));
+    const groupMember = !ticket && stmt.groupMembers.byToken.get(token);
+    if (groupMember) {
+        const prereq = checkPassPrereqs();
+        if (prereq) return res.status(503).send(`Apple Wallet not configured: ${prereq} `);
+        try {
+            // Record what this copy shows, so the sweep only pushes real changes.
+            refreshGroupPasses([groupMember.id]);
+            const buffer = await generateGroupPassBuffer(stmt.groupMembers.byId.get(groupMember.id));
+            if (!buffer) return res.status(404).send('This group has no events yet');
+            res.set('Content-Type', 'application/vnd.apple.pkpass');
+            res.set('Content-Disposition', `attachment; filename = "group-pass-${groupMember.token}.pkpass"`);
+            res.set('Content-Length', buffer.length);
+            res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+            return res.send(buffer);
+        } catch (err) {
+            console.error('Error generating group pass:', err);
+            return res.status(500).send('Error generating Apple Wallet Pass');
+        }
+    }
     if (!ticket) return res.status(404).send('Ticket not found');
 
     const event = rowToEvent(stmt.events.byId.get(ticket.eventId));
@@ -8832,6 +9630,11 @@ function walletAuth(req, serialNumber) {
         if (ticket.id + ticket.token !== token) return null;
         return ticket;
     }
+    const member = stmt.groupMembers.byToken.get(serialNumber);
+    if (member) {
+        if (member.id + member.token !== token) return null;
+        return { __group: member };
+    }
     const tombstone = stmt.voidedTickets.byToken.get(serialNumber);
     if (!tombstone) return null;
     if (tombstone.ticketId + tombstone.token !== token) return null;
@@ -8890,6 +9693,8 @@ app.get('/api/wallet/v1/devices/:deviceId/registrations/:passTypeId', async (req
         serialNumbers = serialNumbers.filter(sn => {
             const t = stmt.tickets.byToken.get(sn);
             if (t) return new Date(t.updated_at || t.created_at) > sinceDate;
+            const gm = stmt.groupMembers.byToken.get(sn);
+            if (gm) return new Date(gm.updatedAt || gm.createdAt) > sinceDate;
             // Ticket's gone — still "updated" if it was voided after the
             // device's last check, so the delete reaches devices that
             // registered before the ticket was removed.
@@ -8929,6 +9734,27 @@ app.get('/api/wallet/v1/passes/:passTypeId/:serialNumber', async (req, res) => {
             return res.send(buffer);
         } catch (err) {
             log('wallet-pass', `[ERR] Voided pass generate failed — serial: ${serialNumber.slice(0, 8)}…  err: ${err.message}`);
+            return res.status(500).send();
+        }
+    }
+
+    if (ticket.__group) {
+        const member = ticket.__group;
+        const lastMod = new Date(member.updatedAt || member.createdAt);
+        const ims = req.headers['if-modified-since'];
+        if (ims) {
+            const imsSec = Math.floor(new Date(ims).getTime() / 1000);
+            if (!Number.isNaN(imsSec) && Math.floor(lastMod.getTime() / 1000) <= imsSec) return res.status(304).send();
+        }
+        try {
+            const buffer = await generateGroupPassBuffer(member);
+            if (!buffer) return res.status(404).send();
+            res.set('Content-Type', 'application/vnd.apple.pkpass');
+            res.set('Last-Modified', lastMod.toUTCString());
+            res.set('Cache-Control', 'no-store');
+            return res.send(buffer);
+        } catch (err) {
+            log('wallet-pass', `[ERR] Group pass generate failed — serial: ${serialNumber.slice(0, 8)}…  err: ${err.message}`);
             return res.status(500).send();
         }
     }

@@ -27,7 +27,7 @@ describe('public pages', () => {
         '/', '/index.html', '/login.html', '/register.html', '/support.html',
         '/privacy.html', '/terms.html', '/forgot-password.html', '/reset-password.html',
         '/verify-email.html', '/waitlist-status.html', '/manage-ticket.html', '/my-tickets.html',
-        '/display.html', '/scanner.html',
+        '/display.html', '/scanner.html', '/group-register.html', '/group-pass.html',
     ];
 
     for (const page of publicPages) {
@@ -45,6 +45,13 @@ describe('public pages', () => {
         const r = await anon().get('/support');
         assert.equal(r.status, 200);
         assert.match(r.headers.get('content-type') || '', /text\/html/);
+    });
+
+    test('/groups.html needs a signed-in account', async () => {
+        const out = await anon().get('/groups.html');
+        assert.equal(out.status, 302);
+        assert.match(out.headers.get('location'), /login\.html/);
+        assert.equal((await owner.client.get('/groups.html')).status, 200);
     });
 
     test('/admin.html is not a separate admin page any more', async () => {
