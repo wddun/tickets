@@ -2,10 +2,6 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## House style
-
-- **No emojis in code, UI text, comments, commit messages, or files unless the user explicitly asks or there's no alternative that fits.** Prefer inline SVG icons (the codebase already uses them widely — see scanner.html, checkin.html, dashboard.html) or plain text labels. When editing existing UI that already contains emojis, do not add more — leave the existing ones in place unless asked to clean them up.
-
 ## Legal pages and outside services
 
 `public/privacy.html` lists every outside service that sees user data (Oracle Cloud,
@@ -28,49 +24,10 @@ history is never purged. **A new table with an `eventId` column must be added to
 `EVENT_SCOPED_TABLES`**, or deleted events' rows in it stay forever;
 `test/data-retention.test.js` fails if one is missing.
 
-## Line endings
-
-**Every file in this repo is LF**, and `.gitattributes` (`* text=auto eol=lf`) enforces it
-on every machine, overriding `core.autocrlf`, so a Windows checkout can't write CRLF back.
-Don't reintroduce CRLF: a scripted edit that normalises newlines would otherwise rewrite a
-whole file and bury the real change in the diff. To check, use `git ls-files --eol` (every
-line should read `i/lf`). Don't rely on `file`: it doesn't report line endings for JSON,
-and a `git ls-files | xargs file` loop skips paths with spaces (all of `Ticket Check In/`).
-`rtk diff` also hides CRLF-only differences (see `~/.claude/DEPLOY.md`).
-
-**On the Windows PC (`D:\projects\tickets`)**, every CRLF file this repo ever had came from there.
-`.gitattributes` already stops git from checking files out as CRLF, but it can't stop an
-editor or a script from *writing* CRLF into a file. So on Windows:
-
-- Set git to never convert, once per machine:
-  `git config --global core.autocrlf false` and `git config --global core.eol lf`.
-- Write files with `\n` only. In PowerShell, `Set-Content`/`Out-File` and `>` write CRLF.
-  Use the Write/Edit tools, or `[IO.File]::WriteAllText(path, text.Replace("`r`n","`n"))`.
-- Editors: set VS Code's `"files.eol": "\n"` (or click CRLF in the status bar and pick LF).
-- Before committing, `git ls-files --eol | Select-String "w/crlf"` must print nothing.
-  If it lists files, convert those to LF and commit them on their own, not mixed in with
-  a real change.
-
-## Sync with GitHub before anything else
-
-This repo is worked on from the Mac, the Windows PC and several parallel sessions. Before
-editing anything, run `git fetch` and `git status -sb`; if it says `behind`, pull or rebase
-first. **Never run `ccdeploy.js` from a checkout that's behind `origin/main`:** it rsyncs
-the local files, so a stale checkout puts old code on production. That happened on
-2026-10-08: a Mac checkout 7 commits behind deployed over newer work from the PC, and it was
-only caught because the push afterwards was rejected.
-
 ## Production
 
 Production is the same Ubuntu VPS as the other WTS apps: pm2 process `ticketcheckin`, path
-`/opt/tickets`, deployed with `node ~/.claude/scripts/ccdeploy.js tickets`. (A memory file
-once claimed it was a separate Windows/RDP machine; that was wrong. Check `pm2 list` on the
-box rather than trusting a note.)
-
-Production has drifted ahead of git before, from hand edits on the server. Before changing
-server-side code that may have been edited live, diff the server's copy against git; if it
-has content you don't recognise, apply your change on top of the live file and commit the
-result, rather than overwriting it.
+`/opt/tickets`, deployed with `node ~/.claude/scripts/ccdeploy.js tickets`.
 
 - `/api/auth/setup-admin` creates the single admin account and is only safe because one
   already exists in production. On a fresh deploy, claim it right after first boot.
@@ -94,19 +51,19 @@ No build step. The server is a single `server.js` file; `public/` is served as s
 ## Tests
 
 ```bash
-npm test                                                # everything, ~12s
+npm test                                                # everything
 node --test --test-reporter=spec "test/scanner.test.js" # one file
 ```
 
 `test/` holds the whole suite (see `test/README.md`). Each file boots a **real** copy of `server.js` as a child process on its own port and talks to it over HTTP — nothing is mocked, so a test can only do what a browser or the iOS app could do. Isolation comes from seven env vars that exist purely as test hooks and are unset in production: `TICKETS_DB`, `SESSIONS_DIR`, `PASS_CACHE_DIR`, `EMAIL_SINK` (diverts every send to a JSONL file instead of SES, which is also how the tests assert on email content), `SMS_SINK` (the same for text messages; the helper also blanks the Twilio credentials), `DISABLE_RATE_LIMITS`, and `SHEET_TEST_FIXTURES_DIR` (lets a `test-fixture:<file>` sheet-watch URL read a local CSV instead of fetching Google Sheets, so the import-matching logic is testable at scale without a real network call). **No test can send real mail or texts, or reach a live Stripe account** — the sink intercepts before the SES client, the AWS credentials handed to the child are dummies, and the Stripe key is blanked so `stripe` stays `null`.
 
-Run the suite before deploying. It covers auth, the capability model route by route, seat holds and ticket priority, the waitlist, scan links and the door display, the exact endpoint set the iOS app uses, the apiKey integration routes, email content, the audit log, and the service-worker contract.
+It covers auth, the capability model route by route, seat holds and ticket priority, the waitlist, scan links and the door display, the exact endpoint set the iOS app uses, the apiKey integration routes, email content, the audit log, and the service-worker contract.
 
 ## Architecture overview
 
 ### Backend (`server.js` + `db-sqlite.js`)
 
-- **Single-file Express server** (`server.js`, ~2100+ lines). All routes live here.
+- **Single-file Express server** (`server.js`). All routes live here.
 - **Database**: `better-sqlite3` (SQLite WAL mode). Schema and all prepared statements are in `db-sqlite.js`. Always use the exported `stmt.*` prepared statements — never write ad-hoc queries in `server.js`. Row converters (`rowToTicket`, `rowToEvent`, `rowToUser`) parse JSON columns (location, customFields) before returning objects.
 - **Admin**: Admin privileges are determined purely by `user.email === process.env.ADMIN_EMAIL` — there is no role column in the database. The admin has authority over every event, but **does not have every event listed as theirs**: `/api/events`, `/api/events/counts`, `/api/my-rooms` and the monitor routes are all scoped through `personalEventIdsForUser()` (owned + shared + scan-link), same as any other user. Everyone else's rooms live behind the admin-only `GET /api/admin/all-rooms`, which returns every room grouped by owner plus the full user list. The dashboard reaches those rooms with `openRoomAsAdmin()` → `GET /api/event/:id/context`.
 - **Scan-link sessions (no-login door staff)**: resolving a scan link via `GET /api/scanner-links/:token` puts `req.session.scanLink = {token, eventId}` on the session — a scoped identity with no user account, granting `SCAN_LINK_CAPABILITIES` (`checkin`, `undo_checkin`) on that one event. Authorize these routes with `requestHasCapability(req, eventId, cap)` / `requestEventCapabilities(req, eventId)` and gate them with `requireAuthOrScanLink`, **not** `userHasEventCapability` (which only knows about `req.session.userId`). `sessionScanLink()` re-validates the link on every use, so revoking it or deleting the event takes effect immediately. `/api/auth/me` returns `{user: null, scanLink: {...}}` for these callers, which is how scanner.html resumes link mode with no token in the URL and how checkin.html knows not to bounce. `POST /api/scan-link/exit` drops the grant.
@@ -204,6 +161,8 @@ TWILIO_FROM=+19844004433
 ## Files never committed
 
 `.env`, `sessions/`, `certs/`, `public/uploads/`, `*.pkpass`, `tickets.db*`, `db.json`
+
+## How features work, and why
 
 - **Capacity & seat holds**: capacity was only checked at submit, so ten people could fill in the form for four spots and six were told "sold out" after typing everything in — and on a paid event all ten could reach Stripe and pay, because the webhook issued tickets with no capacity check at all. `seatHolds` fixes both: opening the public form claims a short-lived hold (`POST /api/event/:id/hold`, 8 min, refreshed every 90s by the page; 25 min once bound to a Stripe session). `eventSeatUsage()` is the single source of truth — **issued tickets + live holds + unclaimed waitlist offers** — and every capacity decision must go through it, not a bare ticket count. `consumeHoldOrCheckRoom()` turns a hold into a seat at registration and still falls back to a plain capacity test, so a direct API call can't oversell. The hold endpoint returns `granted` (did *you* get a seat), deliberately **not** `held`, which is the number of seats other people are holding. `GET /api/event/:id/availability` is the public live counter the registration page polls.
 - **Registration themes**: `REGISTRATION_THEMES` in `server.js` is the only definition — the dashboard picker and `register.html` both read it, so they can't drift. A theme with `useEventColor` defers to the event's own colour. The event image doubles as the registration banner. Set via `PUT /api/event/:id/theme` (`manage_event`).
