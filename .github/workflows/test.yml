@@ -23,4 +23,4 @@ jobs:
         shell: bash
       # Puts the failing tests on the run's summary page, so nobody has to search a long log.
       - if: failure()
-        run: grep -E -A12 "^ +not ok " test.log | grep -vE "duration_ms|^--|...|---" | head -40 | sed 's/^ */::error::/'
+        run: grep -E -A12 "^ +not ok " test.log | grep -vE "duration_ms|^--|[.]{3}|---" | head -40 | sed 's/^ */::error::/'
