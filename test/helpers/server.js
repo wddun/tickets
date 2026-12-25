@@ -27,6 +27,9 @@ function freePort() {
     });
 }
 
+// A cold first run on a slow disk can take far longer than the usual second or two.
+const BOOT_TIMEOUT_MS = 60000;
+
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 /**
@@ -88,14 +91,19 @@ export async function startServer(opts = {}) {
     child.on('exit', (code, signal) => { exited = { code, signal }; });
 
     const base = `http://127.0.0.1:${port}`;
-    const deadline = Date.now() + 20000;
+    const deadline = Date.now() + BOOT_TIMEOUT_MS;
     for (;;) {
         if (exited) throw new Error(`Server exited during boot (${JSON.stringify(exited)}):\n${output}`);
         try {
-            const r = await fetch(`${base}/api/registration-themes`);
+            const r = await fetch(`${base}/api/registration-themes`, { signal: AbortSignal.timeout(5000) });
             if (r.ok) break;
         } catch { /* not listening yet */ }
-        if (Date.now() > deadline) throw new Error(`Server did not start within 20s:\n${output}`);
+        if (Date.now() > deadline) {
+            // Kill it before giving up: a live child's open pipes keep this process
+            // running, so the whole test run would hang instead of failing.
+            child.kill('SIGKILL');
+            throw new Error(`Server did not start within ${BOOT_TIMEOUT_MS / 1000}s:\n${output}`);
+        }
         await sleep(100);
     }
 
