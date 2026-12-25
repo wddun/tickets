@@ -2,6 +2,7 @@
 // consequential actions actually get recorded.
 import test, { before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { startServer } from './helpers/server.js';
 import { createClient } from './helpers/client.js';
 import { newUser, newAdmin, createEvent, addTicket, listTickets, share, uniqueEmail } from './helpers/factories.js';
@@ -421,7 +422,9 @@ describe('Wallet pass refresh', () => {
     // Last-Modified is sent at whole-second precision, so a device echoes the time back
     // without milliseconds. An unchanged pass must still answer 304 to that echo, not be
     // re-generated and re-sent on every refresh.
-    test('an unchanged pass answers 304 to the Last-Modified time the device echoes back', async () => {
+    // Needs the Apple Wallet signing certs, which are gitignored (absent on CI / fresh clones).
+    const walletCerts = ['wwdr.pem', 'signer.pem', 'signer.key'].every(f => fs.existsSync(new URL(`../certs/${f}`, import.meta.url)));
+    test('an unchanged pass answers 304 to the Last-Modified time the device echoes back', { skip: !walletCerts && 'Apple Wallet certs not present (certs/ is gitignored)' }, async () => {
         const event = await createEvent(owner.client);
         await addTicket(owner.client, event.id, { name: 'Wallet Refresh' });
         const [t] = await listTickets(owner.client, event.id);
