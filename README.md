@@ -61,7 +61,7 @@ Admin dashboard at `/monitor.html` showing every active scanner in real time:
 | Layer | Tech |
 |-------|------|
 | Backend | Node.js, Express |
-| Database | LowDB (JSON file) |
+| Database | SQLite (`better-sqlite3`) |
 | Email | AWS SES |
 | Sessions | express-session + session-file-store |
 | QR | `qrcode` |
